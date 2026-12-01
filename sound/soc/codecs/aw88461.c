@@ -636,15 +636,46 @@ stop:
 	return aw88461_fault(amp, ret);
 }
 
+/*
+ * Pick the Music profile. V1 ACF images are renumbered sequentially by
+ * aw_dev_create_prof_name_list_v1(), so the id is useless there and the
+ * name the library built for each entry has to be used instead.
+ */
+static int aw88461_music_profile(struct aw_device *aw_dev, u32 hdr_version)
+{
+	struct aw_prof_info *info = &aw_dev->prof_info;
+	unsigned int i;
+
+	if (hdr_version == AW88395_CFG_HDR_VER_V1) {
+		for (i = 0; i < info->count; i++) {
+			if (info->prof_name_list &&
+			    info->prof_name_list[i] &&
+			    !strncasecmp(info->prof_name_list[i], "Music",
+					 PROFILE_STR_MAX))
+				return i;
+		}
+	} else {
+		for (i = 0; i < info->count; i++) {
+			if (info->prof_desc[i].id == AW88395_PROFILE_MUSIC)
+				return i;
+		}
+	}
+	/* Single-profile images carry no usable name. */
+	if (info->count == 1)
+		return 0;
+	return -ENOENT;
+}
+
 static int aw88461_load_profile(struct aw88461 *amp)
 {
 	struct aw_device *aw_dev = &amp->aw_dev;
 	const struct firmware *fw;
 	struct aw_container *cfg;
+	struct aw_cfg_hdr *hdr;
 	struct aw_sec_data_desc *regs = NULL;
 	const char *name;
 	unsigned int i, address, value;
-	int ret;
+	int idx, ret;
 
 	ret = device_property_read_string(aw_dev->dev, "firmware-name", &name);
 	if (ret)
@@ -693,14 +724,13 @@ static int aw88461_load_profile(struct aw88461 *amp)
 				 (char *)amp->mon_cfg.chip);
 		}
 	}
-	for (i = 0; i < aw_dev->prof_info.count; i++) {
-		struct aw_prof_desc *profile = &aw_dev->prof_info.prof_desc[i];
-
-		if (profile->id == AW88395_PROFILE_MUSIC) {
-			regs = &profile->sec_desc[AW88395_DATA_TYPE_REG];
-			break;
-		}
+	hdr = (struct aw_cfg_hdr *)cfg->data;
+	idx = aw88461_music_profile(aw_dev, hdr->hdr_version);
+	if (idx < 0) {
+		ret = idx;
+		goto release;
 	}
+	regs = &aw_dev->prof_info.prof_desc[idx].sec_desc[AW88395_DATA_TYPE_REG];
 	ret = -EINVAL;
 	if (!regs || !regs->len || regs->len % 4)
 		goto release;
