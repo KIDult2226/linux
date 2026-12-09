@@ -1241,6 +1241,9 @@ int dw_pcie_suspend_noirq(struct dw_pcie *pci)
 	int ret = 0;
 	u32 val;
 
+	if (pci->suspended)
+		return 0;
+
 	if (!dw_pcie_link_up(pci))
 		goto stop_link;
 
