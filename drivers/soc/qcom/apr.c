@@ -272,6 +272,7 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 	uint16_t hdr_size, ver;
 	struct pkt_router_svc *svc = NULL;
 	gpr_port_cb callback;
+	void *priv;
 	struct gpr_resp_pkt resp;
 	struct gpr_hdr *hdr;
 	unsigned long flags;
@@ -308,17 +309,18 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 
 	spin_lock_irqsave(&gpr->svcs_lock, flags);
 	svc = idr_find(&gpr->svcs_idr, hdr->dest_port);
-	callback = svc ? svc->callback : NULL;
-	spin_unlock_irqrestore(&gpr->svcs_lock, flags);
-
 	if (!svc) {
+		spin_unlock_irqrestore(&gpr->svcs_lock, flags);
 		dev_err(gpr->dev, "GPR: Port(%x) is not registered\n",
 			hdr->dest_port);
 		return -EINVAL;
 	}
+	callback = svc->callback;
+	priv = svc->priv;
+	spin_unlock_irqrestore(&gpr->svcs_lock, flags);
 
 	if (callback)
-		callback(&resp, svc->priv, 0);
+		callback(&resp, priv, 0);
 
 	return 0;
 }
