@@ -9,7 +9,6 @@ After=multi-user.target sysinit.target tb522fu-module-index.service systemd-modu
 Type=oneshot
 RemainAfterExit=yes
 ExecCondition=/usr/bin/grep -Fxq lenovo-tb522fu /etc/tb522fu/board
-ExecCondition=/usr/bin/test /etc/systemd/system/sleep.target -ef /dev/null
 ExecCondition=/usr/bin/grep -Fxq On /sys/class/drm/card1-DSI-1/dpms
 ExecCondition=/usr/bin/grep -Fxq enabled /sys/class/drm/card1-DSI-1/enabled
 Environment=CAMSS=/dev/media/by-path/platform-ad27000.isp-media-controller

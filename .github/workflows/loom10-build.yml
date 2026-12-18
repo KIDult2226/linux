@@ -52,4 +52,5 @@ jobs:
         with:
           name: loom10-kernel
           path: artifacts/*
+          include-hidden-files: true
           if-no-files-found: error
