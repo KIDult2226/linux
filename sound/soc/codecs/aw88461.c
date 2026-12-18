@@ -18,6 +18,13 @@
 #include <sound/soc.h>
 
 #include "aw88395/aw88395_device.h"
+#include "aw_monitor_core.h"
+#include <linux/jiffies.h>
+
+/* Dynamic monitor is optional at runtime; it can only reduce output. */
+static bool aw88461_monitor_enable = true;
+module_param_named(monitor, aw88461_monitor_enable, bool, 0444);
+MODULE_PARM_DESC(monitor, "Enable the ACF temperature/VBAT derating monitor (default 1)");
 
 #define AW88461_ID		0x00
 #define AW88461_SYSST		0x01
@@ -26,6 +33,9 @@
 #define AW88461_SYSCTRL2		0x05
 #define AW88461_I2SCTRL1		0x06
 #define AW88461_NGCTRL3		0x5e
+#define AW88461_VBAT		0x21
+#define AW88461_TEMP		0x22
+#define AW88461_BSTCTRL2	0x61
 #define AW88461_CHIP_ID		0x2308
 #define AW88461_SOFT_RESET	0x55aa
 #define AW88461_PWDN		BIT(0)
@@ -56,6 +66,17 @@ struct aw88461 {
 	bool faulted;
 	bool reset_deasserted;
 	bool tdm;
+
+	/* ACF monitor (only ever reduces gain / boost peak current). */
+	struct awm_cfg mon_cfg;
+	struct awm_state mon_state;
+	struct delayed_work mon_work;
+	bool mon_running;
+	bool mon_failed;
+	bool mon_vmax_logged;
+	u16 mon_gain;		/* attenuation floor, 0..1023 or AWM_GAIN_NONE */
+	u16 ipeak_ceiling;	/* static profile BSTCTRL2[15:12] */
+	bool ipeak_ceiling_valid;
 };
 
 static const struct regmap_config aw88461_regmap_config = {
@@ -111,11 +132,183 @@ static int aw88461_fade(struct aw88461 *amp, int from, int to,
 	return aw88461_set_volume(amp, to);
 }
 
+static unsigned int aw88461_effective_att_for(struct aw88461 *amp,
+					      unsigned int volume)
+{
+	unsigned int att = amp->profile_volume + 1023U - volume;
+
+	if (att > 1023U)
+		att = 1023U;
+	return awm_apply_gain_floor((awm_u16)att, amp->mon_gain);
+}
+
+static unsigned int aw88461_effective_att(struct aw88461 *amp)
+{
+	return aw88461_effective_att_for(amp, amp->volume);
+}
+
+static void aw88461_monitor_stop(struct aw88461 *amp)
+{
+	WRITE_ONCE(amp->mon_running, false);
+	/*
+	 * Non-sync cancel: every caller holds amp->lock, and the work takes the
+	 * same lock.  A running work will observe mon_running == false after it
+	 * acquires the lock and will not touch the device.
+	 */
+	cancel_delayed_work(&amp->mon_work);
+}
+
+static void aw88461_monitor_start(struct aw88461 *amp)
+{
+	if (!aw88461_monitor_enable || !amp->mon_cfg.valid || amp->mon_failed)
+		return;
+	if (!amp->mon_cfg.monitor_switch)
+		return;
+	WRITE_ONCE(amp->mon_running, true);
+	awm_state_reset(&amp->mon_state);
+	schedule_delayed_work(&amp->mon_work, 0);
+}
+
+/*
+ * The stock aw882xx_dlkm.ko writer aw882xx_dsp_write_vmax() calls
+ * aw882xx_dsp_write_dsp_msg().  Its v0/v1 paths in this vendor build only
+ * allocate, copy/checksum, lock/unlock and free a temporary message buffer;
+ * there is no AFE/APR/regmap transport call or transport symbol in the module.
+ * Keep an explicit sink so the decision is recorded without writing a guessed
+ * DSP address/register.
+ */
+static void aw88461_dsp_write_vmax(struct aw88461 *amp, u32 vmax)
+{
+	if (!amp->mon_vmax_logged) {
+		dev_info(amp->aw_dev.dev,
+			 "ACF monitor requests VMAX=0x%08x; stock aw882xx message writer has no transport; left unapplied (ipeak/gain active)\n",
+			 vmax);
+		amp->mon_vmax_logged = true;
+	}
+}
+
+static void aw88461_monitor_work(struct work_struct *work)
+{
+	struct aw88461 *amp = container_of(work, struct aw88461, mon_work.work);
+	struct regmap *map = amp->aw_dev.regmap;
+	struct awm_result r;
+	unsigned int sysst = 0, sysctrl = 0, temp = 0, vbat = 0, cur;
+	int ret;
+
+	guard(mutex)(&amp->lock);
+	if (!READ_ONCE(amp->mon_running) || amp->mon_failed || !amp->mon_cfg.valid)
+		return;
+	if (!amp->powered || amp->faulted ||
+	    !READ_ONCE(amp->enabled) || !READ_ONCE(amp->running))
+		return;
+
+	ret = regmap_read(map, AW88461_SYSST, &sysst);
+	if (ret)
+		goto monitor_error;
+	ret = regmap_read(map, AW88461_SYSCTRL, &sysctrl);
+	if (ret)
+		goto monitor_error;
+
+	/*
+	 * Clock-stop path: NOCLKS, a lost PLL/bit clock, HMUTE/ULS_HMUTE or a
+	 * powered-down amplifier all veto the update.  Stop the monitor until
+	 * the next PCM start; never write ipeak/volume into an unclocked amp
+	 * and never treat this as a fault (the shared reset must stay quiet).
+	 */
+	if (!awm_can_update((awm_u16)sysst, (awm_u16)sysctrl,
+			    amp->powered, amp->running)) {
+		WRITE_ONCE(amp->mon_running, false);
+		dev_dbg(amp->aw_dev.dev,
+			"monitor stopped: clock/mute gate sysst=%#x sysctrl=%#x\n",
+			sysst, sysctrl);
+		return;
+	}
+
+	ret = regmap_read(map, AW88461_TEMP, &temp);
+	if (ret)
+		goto monitor_error;
+	ret = regmap_read(map, AW88461_VBAT, &vbat);
+	if (ret)
+		goto monitor_error;
+
+	ret = awm_step(&amp->mon_cfg, &amp->mon_state,
+		       awm_temp_from_reg((awm_u16)temp),
+		       awm_vbat_from_reg((awm_u16)vbat), &r);
+	if (ret)
+		goto monitor_error;
+	if (!r.valid)
+		goto reschedule;
+
+	if (r.ipeak != AWM_IPEAK_NONE) {
+		u16 target = r.ipeak & AWM_IPEAK_MASK;
+
+		/*
+		 * Only ever move the boost current limit down, or restore it to
+		 * the static profile.  The ACF table maximum equals the profile
+		 * on this board; the clamp makes that invariant explicit even
+		 * for a malformed ACF.  If the profile register was unreadable,
+		 * leave the hardware limit untouched.
+		 */
+		if (!amp->ipeak_ceiling_valid) {
+			dev_warn_once(amp->aw_dev.dev,
+				      "monitor ipeak skipped: static ceiling unknown\n");
+		} else {
+			if (target > amp->ipeak_ceiling)
+				target = amp->ipeak_ceiling;
+			ret = regmap_read(map, AW88461_BSTCTRL2, &cur);
+			if (ret)
+				goto monitor_error;
+			if ((cur & AWM_IPEAK_MASK) != target) {
+				ret = regmap_update_bits(map, AW88461_BSTCTRL2,
+							 AWM_IPEAK_MASK,
+							 target);
+				if (ret)
+					goto monitor_error;
+			}
+		}
+	}
+
+	if (r.gain != AWM_GAIN_NONE && r.gain <= 1023) {
+		amp->mon_gain = r.gain;
+		ret = regmap_read(map, AW88461_SYSCTRL2, &cur);
+		if (ret)
+			goto monitor_error;
+		if ((cur & AW88461_VOLUME) != aw88461_effective_att(amp)) {
+			ret = aw88461_set_volume(amp, aw88461_effective_att(amp));
+			if (ret)
+				goto monitor_error;
+		}
+	}
+
+	if (r.vmax != AWM_VMAX_NONE && r.vmax != 0)
+		aw88461_dsp_write_vmax(amp, r.vmax);
+
+reschedule:
+	if (READ_ONCE(amp->mon_running))
+		schedule_delayed_work(&amp->mon_work,
+				      msecs_to_jiffies(amp->mon_cfg.monitor_time));
+	return;
+
+monitor_error:
+	/*
+	 * A monitor error must not pulse the shared GPIO reset or mark the
+	 * audio path faulted: it disables only the dynamic protection.  The
+	 * last ipeak/gain values stay (both are safe/reduced) and the DT/UCM
+	 * 767 ceiling remains in force.
+	 */
+	WRITE_ONCE(amp->mon_running, false);
+	amp->mon_failed = true;
+	dev_err(amp->aw_dev.dev,
+		"monitor disabled after error %d; audio path unchanged, no reset\n",
+		ret);
+}
+
 static int aw88461_stop(struct aw88461 *amp)
 {
 	struct regmap *map = amp->aw_dev.regmap;
 	int ret;
 
+	aw88461_monitor_stop(amp);
 	if (!amp->powered)
 		return 0;
 	amp->powered = false;
@@ -123,8 +316,7 @@ static int aw88461_stop(struct aw88461 *amp)
 				 AW88461_ULS_HMUTE, AW88461_ULS_HMUTE);
 	if (ret)
 		return aw88461_fault(amp, ret);
-	ret = aw88461_fade(amp, min(amp->profile_volume + 1023 - amp->volume, 1023U),
-			   1023, 500);
+	ret = aw88461_fade(amp, aw88461_effective_att(amp), 1023, 500);
 	if (ret)
 		return aw88461_fault(amp, ret);
 	ret = regmap_update_bits(map, AW88461_SYSCTRL, AW88461_HMUTE, AW88461_HMUTE);
@@ -202,10 +394,10 @@ static int aw88461_start(struct aw88461 *amp)
 				 AW88461_HMUTE | AW88461_ULS_HMUTE, 0);
 	if (ret)
 		goto stop;
-	ret = aw88461_fade(amp, 1023,
-			   min(amp->profile_volume + 1023 - amp->volume, 1023U), 100);
+	ret = aw88461_fade(amp, 1023, aw88461_effective_att(amp), 100);
 	if (ret)
 		goto stop;
+	aw88461_monitor_start(amp);
 	return 0;
 stop:
 	return aw88461_fault(amp, ret);
@@ -248,6 +440,26 @@ static int aw88461_load_profile(struct aw88461 *amp)
 	ret = aw88395_dev_cfg_load(aw_dev, cfg);
 	if (ret)
 		goto release;
+	{
+		int mret = awm_parse_acf(fw->data, (awm_u32)fw->size,
+					 (awm_u16)aw_dev->channel,
+					 &amp->mon_cfg);
+
+		if (mret) {
+			dev_warn(aw_dev->dev,
+				 "ACF monitor unavailable for channel %u: %d; static profile only\n",
+				 aw_dev->channel, mret);
+		} else {
+			dev_info(aw_dev->dev,
+				 "ACF monitor: %u ms, count=%u, enable=0x%x, temp=%u vol=%u chip=%s\n",
+				 amp->mon_cfg.monitor_time,
+				 amp->mon_cfg.monitor_count,
+				 amp->mon_cfg.enable_flag,
+				 amp->mon_cfg.temp_num,
+				 amp->mon_cfg.vol_num,
+				 (char *)amp->mon_cfg.chip);
+		}
+	}
 	for (i = 0; i < aw_dev->prof_info.count; i++) {
 		struct aw_prof_desc *profile = &aw_dev->prof_info.prof_desc[i];
 
@@ -296,6 +508,19 @@ static int aw88461_load_profile(struct aw88461 *amp)
 		ret = regmap_write(aw_dev->regmap, address, value);
 		if (ret)
 			goto release;
+	}
+	{
+		unsigned int bst = 0;
+		int rret = regmap_read(aw_dev->regmap, AW88461_BSTCTRL2, &bst);
+
+		if (rret) {
+			dev_warn(aw_dev->dev,
+				 "cannot read BSTCTRL2 ipeak ceiling: %d; monitor ipeak writes disabled\n",
+				 rret);
+		} else {
+			amp->ipeak_ceiling = bst & AWM_IPEAK_MASK;
+			amp->ipeak_ceiling_valid = true;
+		}
 	}
 release:
 	release_firmware(fw);
@@ -363,7 +588,14 @@ static int aw88461_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
 	if (tx_mask || rx_mask != 0xff || slots != 8 || slot_width != 32)
 		return -EINVAL;
 	guard(mutex)(&amp->lock);
-	if (amp->powered || amp->faulted)
+	if (amp->faulted)
+		return -EBUSY;
+	/*
+	 * Playback and read-only VI capture are separate backend links sharing
+	 * this codec DAI.  The second identical TDM configuration must succeed
+	 * while playback owns the amplifier; it changes no hardware state.
+	 */
+	if (amp->powered && !amp->tdm)
 		return -EBUSY;
 	amp->tdm = true;
 	return 0;
@@ -453,7 +685,9 @@ static int aw88461_volume_put(struct snd_kcontrol *kcontrol,
 	if (amp->volume == volume)
 		return 0;
 	if (amp->powered) {
-		ret = aw88461_set_volume(amp, amp->profile_volume + 1023 - volume);
+		unsigned int att = aw88461_effective_att_for(amp, (unsigned int)volume);
+
+		ret = aw88461_set_volume(amp, att);
 		if (ret)
 			return aw88461_fault(amp, ret);
 	}
@@ -506,6 +740,8 @@ static void aw88461_cancel_work(void *data)
 
 	WRITE_ONCE(amp->enabled, false);
 	disable_work_sync(&amp->start_work);
+	WRITE_ONCE(amp->mon_running, false);
+	cancel_delayed_work_sync(&amp->mon_work);
 }
 
 static const struct snd_soc_dapm_widget aw88461_widgets[] = {
@@ -553,6 +789,8 @@ static int aw88461_probe(struct i2c_client *client)
 		return ret;
 	mutex_init(&amp->lock);
 	INIT_WORK(&amp->start_work, aw88461_start_work);
+	INIT_DELAYED_WORK(&amp->mon_work, aw88461_monitor_work);
+	amp->mon_gain = AWM_GAIN_NONE;
 	i2c_set_clientdata(client, amp);
 	amp->aw_dev.regmap = devm_regmap_init_i2c(client, &aw88461_regmap_config);
 	if (IS_ERR(amp->aw_dev.regmap))
