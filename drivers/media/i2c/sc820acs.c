@@ -453,10 +453,13 @@ static void sc820acs_fill_format(struct sc820acs *s,
 }
 
 static int sc820acs_set_format(struct v4l2_subdev *sd,
+			       const struct v4l2_subdev_client_info *ci,
 			       struct v4l2_subdev_state *state,
 			       struct v4l2_subdev_format *fmt)
 {
 	struct sc820acs *s = to_sc820acs(sd);
+
+	(void)ci;
 
 	struct v4l2_rect *crop;
 
@@ -487,10 +490,13 @@ static int sc820acs_init_state(struct v4l2_subdev *sd,
 }
 
 static int sc820acs_get_selection(struct v4l2_subdev *sd,
+				   const struct v4l2_subdev_client_info *ci,
 				   struct v4l2_subdev_state *state,
 				   struct v4l2_subdev_selection *sel)
 {
 	struct sc820acs *s = to_sc820acs(sd);
+
+	(void)ci;
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP_DEFAULT:
@@ -512,11 +518,14 @@ static int sc820acs_get_selection(struct v4l2_subdev *sd,
 }
 
 static int sc820acs_set_selection(struct v4l2_subdev *sd,
+				   const struct v4l2_subdev_client_info *ci,
 				   struct v4l2_subdev_state *state,
 				   struct v4l2_subdev_selection *sel)
 {
 	struct sc820acs *s = to_sc820acs(sd);
 	struct v4l2_rect *crop;
+
+	(void)ci;
 
 	if (sel->target != V4L2_SEL_TGT_CROP)
 		return -EINVAL;
