@@ -124,4 +124,12 @@ config LEDS_MT6370_RGB
 	  This driver can also be built as a module. If so, the module
 	  will be called "leds-mt6370-rgb".
 
+config LEDS_AW22127
+	tristate "Awinic AW22127 RGB LED support"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  This option enables support for the Awinic AW22127 RGB LED matrix
+	  controller used as the rear light ring on the Lenovo Y900 (TB522FU).
+
 endif # LEDS_CLASS_MULTICOLOR

@@ -4,6 +4,7 @@
 /dts-v1/;
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include "sm8750.dtsi"
@@ -161,7 +162,7 @@
 &{/soc@0/stm@10002000} { status = "disabled"; };
 &{/soc@0/tn@109ab000} { status = "disabled"; };
 &{/reserved-memory} { /delete-node/ demura_region_0; /delete-node/ demura_region_1; };
-&tlmm { gpio-reserved-ranges = <28 4>, <36 4>, <74 1>, <86 3>, <97 2>, <100 1>, <161 1>; };
+&tlmm { gpio-reserved-ranges = <36 4>, <74 1>, <86 3>, <97 2>, <100 1>, <161 1>; };
 
 / {
 	framebuffer@fc800000 {
@@ -535,7 +536,7 @@
 
 /* Stock keyboard: GENI SE15, 921600 8N1, dedicated power/detect lines. */
 &tlmm {
-	gpio-reserved-ranges = <28 2>, <36 4>, <74 1>, <86 3>, <97 2>, <100 1>, <161 1>;
+	gpio-reserved-ranges = <36 4>, <74 1>, <86 3>, <97 2>, <100 1>, <161 1>;
 
 	keyboard_tx: keyboard-tx-state {
 		pins = "gpio30";
@@ -587,6 +588,35 @@
 };
 
 &qupv3_2 { status = "okay"; };
+
+/* Stock AW22xxx rear light ring on QUPv2 SE8 (GPIO0/1, I2C address 0x6a). */
+&i2c8 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	aw22xxx_led@6a {
+		compatible = "awinic,aw22127";
+		reg = <0x6a>;
+		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/* Rear camera torch: PM8550 flash 4-ch block, ganged sources 1+4 (stock
+ * camera flash1 uses torch_0+torch_3). Torch capped to 500 mA total.
+ */
+&pm8550_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
 &uart15 {
 	pinctrl-0 = <&keyboard_tx &keyboard_rx &keyboard_direction>;
 	rts-gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;

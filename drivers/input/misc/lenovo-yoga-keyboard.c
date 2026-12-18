@@ -25,6 +25,7 @@
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/serdev.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
 
 #include "lenovo-yoga-keyboard-protocol.h"
@@ -87,6 +88,8 @@ struct ly_keyboard {
 	u8 expected_echo[LY_COMMAND_SIZE];
 	bool waiting_echo, restore_backlight;
 	unsigned int backlight_level;
+	u8 rgb[3];
+	u8 rgb_mode;
 	u64 tx_echoes, tx_errors, replies;
 	struct ly_receiver receiver;
 	u8 payload[LY_FRAME_MAX];
@@ -296,17 +299,32 @@ static int ly_command(struct ly_keyboard *kb, const u8 *command)
 	return ret;
 }
 
+/* Stock RGB mode table (vendor rgb_mode[]): NO, ALWAYS_LIGHT, BREATHE, PULSE, FLASH, BLINK. */
+static const char *const ly_rgb_mode_names[] = {
+	"no", "always", "breathe", "pulse", "flash", "blink",
+};
+
 /* Caller holds tx_lock. Stock setting writes require an echo, not a reply. */
 static int ly_apply_backlight(struct ly_keyboard *kb, unsigned int level)
 {
-	/* Only expose the white off/on states verified on this controller. */
-	u8 intensity = level ? 100 : 0;
-	u8 white[LY_COMMAND_SIZE] = { 0x6a, 9, 0x39, 7, 1, intensity, intensity, intensity };
+	u8 rgb[LY_COMMAND_SIZE] = { 0x6a, 9, 0x39, 7, 1, 0, 0, 0 };
 	/* Stock accepts 228 as enabled; 0x34 alone did not dim RGB mode. */
 	u8 brightness[LY_COMMAND_SIZE] = { 0x6a, 3, 0x34, 1, level ? 228 : 0 };
+	u8 mode, r, g, b;
 	int ret;
 
-	ret = ly_command(kb, white);
+	mutex_lock(&kb->lock);
+	mode = kb->rgb_mode;
+	r = level ? kb->rgb[0] : 0;
+	g = level ? kb->rgb[1] : 0;
+	b = level ? kb->rgb[2] : 0;
+	mutex_unlock(&kb->lock);
+	rgb[4] = mode;
+	rgb[5] = r;
+	rgb[6] = g;
+	rgb[7] = b;
+
+	ret = ly_command(kb, rgb);
 	if (!ret)
 		ret = ly_command(kb, brightness);
 	mutex_lock(&kb->lock);
@@ -473,7 +491,119 @@ static ssize_t statistics_show(struct device *dev, struct device_attribute *attr
 }
 static DEVICE_ATTR_RO(statistics);
 
-static struct attribute *ly_attrs[] = { &dev_attr_statistics.attr, NULL };
+static ssize_t rgb_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	u8 r, g, b;
+
+	mutex_lock(&kb->lock);
+	r = kb->rgb[0];
+	g = kb->rgb[1];
+	b = kb->rgb[2];
+	mutex_unlock(&kb->lock);
+	return sysfs_emit(buf, "%02x%02x%02x\n", r, g, b);
+}
+
+static ssize_t rgb_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	char tmp[16];
+	unsigned int r, g, b, v;
+	unsigned int level;
+	bool apply;
+	int ret = 0;
+
+	if (count >= sizeof(tmp))
+		return -EINVAL;
+	snprintf(tmp, sizeof(tmp), "%s", buf);
+	strim(tmp);
+	if (sscanf(tmp, "%u %u %u", &r, &g, &b) == 3) {
+		/* decimal triple */
+	} else if (strlen(tmp) == 6 && kstrtou32(tmp, 16, &v) == 0) {
+		r = (v >> 16) & 0xff;
+		g = (v >> 8) & 0xff;
+		b = v & 0xff;
+	} else {
+		return -EINVAL;
+	}
+	if (r > 255 || g > 255 || b > 255)
+		return -EINVAL;
+
+	mutex_lock(&kb->tx_lock);
+	mutex_lock(&kb->lock);
+	kb->rgb[0] = r;
+	kb->rgb[1] = g;
+	kb->rgb[2] = b;
+	level = kb->backlight_level;
+	apply = kb->powered && !kb->lid_closed && !kb->stopping;
+	mutex_unlock(&kb->lock);
+	if (apply)
+		ret = ly_apply_backlight(kb, level);
+	mutex_unlock(&kb->tx_lock);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(rgb);
+
+static ssize_t mode_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	u8 mode;
+
+	mutex_lock(&kb->lock);
+	mode = kb->rgb_mode;
+	mutex_unlock(&kb->lock);
+	return sysfs_emit(buf, "%s\n", mode < ARRAY_SIZE(ly_rgb_mode_names) ?
+			  ly_rgb_mode_names[mode] : "unknown");
+}
+
+static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
+			  const char *buf, size_t count)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	char tmp[16];
+	unsigned int mode, i;
+	unsigned int level;
+	bool found = false, apply;
+	int ret = 0;
+
+	if (count >= sizeof(tmp))
+		return -EINVAL;
+	snprintf(tmp, sizeof(tmp), "%s", buf);
+	strim(tmp);
+	if (kstrtou32(tmp, 0, &mode) == 0) {
+		found = mode < ARRAY_SIZE(ly_rgb_mode_names);
+	} else {
+		for (i = 0; i < ARRAY_SIZE(ly_rgb_mode_names); i++) {
+			if (sysfs_streq(tmp, ly_rgb_mode_names[i])) {
+				mode = i;
+				found = true;
+				break;
+			}
+		}
+	}
+	if (!found)
+		return -EINVAL;
+
+	mutex_lock(&kb->tx_lock);
+	mutex_lock(&kb->lock);
+	kb->rgb_mode = mode;
+	level = kb->backlight_level;
+	apply = kb->powered && !kb->lid_closed && !kb->stopping;
+	mutex_unlock(&kb->lock);
+	if (apply)
+		ret = ly_apply_backlight(kb, level);
+	mutex_unlock(&kb->tx_lock);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(mode);
+
+static struct attribute *ly_attrs[] = {
+	&dev_attr_statistics.attr,
+	&dev_attr_rgb.attr,
+	&dev_attr_mode.attr,
+	NULL,
+};
 ATTRIBUTE_GROUPS(ly);
 
 static void ly_stop(void *data)
@@ -645,6 +775,10 @@ static int ly_probe(struct serdev_device *serdev)
 		kb->backlight.brightness_set_blocking = ly_set_backlight;
 		kb->backlight_level = LY_BACKLIGHT_MAX;
 		kb->backlight.brightness = kb->backlight_level;
+		kb->rgb[0] = 100;
+		kb->rgb[1] = 100;
+		kb->rgb[2] = 100;
+		kb->rgb_mode = 1; /* ALWAYS_LIGHT */
 		ret = devm_led_classdev_register(dev, &kb->backlight);
 		if (ret)
 			return ret;

@@ -115,6 +115,7 @@ enum {
 	REG_THERM_THRSH2,
 	REG_THERM_THRSH3,
 	REG_TORCH_CLAMP,
+	REG_SWITCH_EN,
 	REG_MAX_COUNT,
 };
 
@@ -163,6 +164,7 @@ static const struct reg_field mvflash_4ch_regs[REG_MAX_COUNT] = {
 	[REG_THERM_THRSH1]	= REG_FIELD(0x7a, 0, 2),
 	[REG_THERM_THRSH2]	= REG_FIELD(0x78, 0, 2),
 	[REG_TORCH_CLAMP]	= REG_FIELD(0xed, 0, 6),
+	[REG_SWITCH_EN]		= REG_FIELD(0x65, 0, 0),
 };
 
 struct qcom_flash_data {
@@ -196,7 +198,7 @@ static int set_flash_module_en(struct qcom_flash_led *led, bool en)
 {
 	struct qcom_flash_data *flash_data = led->flash_data;
 	u8 led_mask = 0, enable;
-	int i, rc;
+	int i, rc = 0;
 
 	for (i = 0; i < led->chan_count; i++)
 		led_mask |= BIT(led->chan_id[i]);
@@ -208,9 +210,20 @@ static int set_flash_module_en(struct qcom_flash_led *led, bool en)
 		flash_data->chan_en_bits &= ~led_mask;
 
 	enable = !!flash_data->chan_en_bits;
-	rc = regmap_field_write(flash_data->r_fields[REG_MODULE_EN], enable);
-	if (rc)
-		dev_err(led->flash.led_cdev.dev, "write module_en failed, rc=%d\n", rc);
+	/* PM8550 4-ch stock driver gates the LED supply switches (0x65) around
+	 * module enable; without it torch/flash stays dark even with CHAN_EN. */
+	if (flash_data->hw_type == QCOM_MVFLASH_4CH && enable) {
+		rc = regmap_field_write(flash_data->r_fields[REG_SWITCH_EN], 1);
+		if (rc)
+			dev_err(led->flash.led_cdev.dev, "write switch_en failed, rc=%d\n", rc);
+	}
+	if (!rc) {
+		rc = regmap_field_write(flash_data->r_fields[REG_MODULE_EN], enable);
+		if (rc)
+			dev_err(led->flash.led_cdev.dev, "write module_en failed, rc=%d\n", rc);
+	}
+	if (!rc && flash_data->hw_type == QCOM_MVFLASH_4CH && !enable)
+		rc = regmap_field_write(flash_data->r_fields[REG_SWITCH_EN], 0);
 	mutex_unlock(&flash_data->lock);
 
 	return rc;
