@@ -1,0 +1,9 @@
+/q6apm/sp-bank.bin
+/q6apm/sp-re.bin
+/private/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+__pycache__/

@@ -45,6 +45,25 @@ install -Dm644 y900/npu/tb522fu-cdsp-enable.ko "$lib/extra/tb522fu-cdsp-enable.k
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/iris" modules
 install -Dm644 y900/iris/tb522fu-iris-enable.ko "$lib/extra/tb522fu-iris-enable.ko"
 
+# Optional TB522FU stock audio modules. Proprietary SP bank/RE blobs are
+# private inputs and are not stored in this public tree. In-tree aw88461 and
+# sc8280xp patches are already part of the normal modules target.
+AUDIO_INPUTS=${Y900_AUDIO_INPUTS:-$ROOT/y900/audio/private}
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/audio/vi" modules
+install -Dm644 y900/audio/vi/tb522fu_vi.ko "$lib/extra/tb522fu_vi.ko"
+if [[ -f "$AUDIO_INPUTS/sp-bank.bin" && -f "$AUDIO_INPUTS/sp-re.bin" ]]; then
+	audio_tmp=$(mktemp -d /tmp/loom10-audio.XXXXXX)
+	cp -a y900/audio "$audio_tmp/audio"
+	cp "$AUDIO_INPUTS/sp-bank.bin" "$AUDIO_INPUTS/sp-re.bin" "$audio_tmp/audio/q6apm/"
+	make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$audio_tmp/audio/q6apm" modules
+	install -Dm644 "$audio_tmp/audio/q6apm/snd-q6apm.ko" "$lib/kernel/sound/soc/qcom/qdsp6/snd-q6apm.ko"
+	install -Dm644 "$audio_tmp/audio/q6apm/q6apm-dai.ko" "$lib/kernel/sound/soc/qcom/qdsp6/q6apm-dai.ko"
+	rm -rf "$audio_tmp"
+	echo "Y900 audio: installed q6apm/vi modules"
+else
+	echo "Y900 audio: private sp-bank.bin/sp-re.bin missing at $AUDIO_INPUTS; keeping in-tree q6apm"
+fi
+
 if command -v depmod >/dev/null; then
 	depmod -b "$stage" -ae -F System.map "$REL"
 fi

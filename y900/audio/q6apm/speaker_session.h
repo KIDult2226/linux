@@ -1,0 +1,264 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Private to q6apm.c. The only playback FE on TB522FU is MM1. All graph,
+ * cache and meter lifetimes below are under q6apm_graph_lifecycle_lock.
+ * Do not hold an amp lock across a DSP call; the watchdog runs separately. */
+static struct {
+	struct q6apm *apm;
+	struct sp_meter *meter;
+	struct sp_lane lanes[SP_LANES];
+	unsigned long last_done, sampled;
+	unsigned long ready_at, last_poll, defer_until;
+	unsigned int first_ms, max_gap_ms, max_get_ms, max_check_ms;
+	unsigned int sequence, done, changed, settled;
+	int error;
+	bool inhibited, ready, gap_used;
+} tb522fu_session;
+static unsigned int sp_generation;
+
+/* Monotonic across close, under the graph lock. Scheduler accounting is
+ * approximate at the two ends of a work item. No audio or task IDs. */
+static struct {
+	u64 polls, cpu_ns, wall_ns, sleeps;
+} sp_load;
+
+static void sp_notify(enum sp_event event, unsigned long sampled)
+{
+	/* The codec and processor can probe in either order. A missing codec
+	 * can never enable a high level, and no static dependency is added. */
+	typeof(&tb522fu_sp_notify) notify = symbol_get(tb522fu_sp_notify);
+
+	if (notify) {
+		notify(event, sampled);
+		symbol_put(tb522fu_sp_notify);
+	}
+}
+
+static void sp_quiesce(struct q6apm *apm, unsigned int id)
+{
+	lockdep_assert_held(&q6apm_graph_lifecycle_lock);
+	if (tb522fu_session.apm != apm || (id != AW_GRAPH && id != 0))
+		return;
+	cancel_delayed_work(&sp_work);
+	sp_notify(SP_CLOSE, 0);
+	memset(&tb522fu_session, 0, sizeof(tb522fu_session));
+}
+
+/* The later of MM1 prepare and BE start schedules a single muted preflight.
+ * START holds the ALSA stream lock. Never wait for an APR port drain there.
+ * Queued work holds no graph pointer; it resolves the current pair under
+ * the lifetime lock. Quiesce clears the whole session on either STOP. */
+static void sp_backend_started(struct q6apm *apm)
+{
+	lockdep_assert_held(&q6apm_graph_lifecycle_lock);
+	if (tb522fu_session.apm == apm && !tb522fu_session.inhibited)
+		mod_delayed_work(system_wq, &sp_work, 0);
+}
+
+void tb522fu_guard_stream(struct q6apm_graph *fe, struct sp_meter *meter)
+{
+	struct audioreach_graph *be;
+
+	guard(mutex)(&q6apm_graph_lifecycle_lock);
+	if (fe->id || !READ_ONCE(spf_ready) || !fe->ar_graph->start_count)
+		return;
+	sp_quiesce(fe->apm, 0);
+	tb522fu_session.apm = fe->apm;
+	tb522fu_session.meter = meter;
+	sp_generation++;
+	sp_notify(SP_OPEN, 0);
+	be = idr_find(&fe->apm->graph_idr, AW_GRAPH);
+	if (be && be->start_count)
+		sp_backend_started(fe->apm);
+}
+EXPORT_SYMBOL_GPL(tb522fu_guard_stream);
+
+static void sp_poll(struct work_struct *work)
+{
+	struct audioreach_graph *be, *fe;
+	struct audioreach_module *drc;
+	struct sp_lane sample[SP_LANES];
+	unsigned long start, returned, now, interval;
+	unsigned int done, i;
+	u64 began, cpu;
+	unsigned long sleeps;
+	bool advanced;
+	int rc;
+
+	guard(mutex)(&q6apm_graph_lifecycle_lock);
+	if (!tb522fu_session.apm || tb522fu_session.inhibited || !READ_ONCE(spf_ready))
+		return;
+	fe = idr_find(&tb522fu_session.apm->graph_idr, 0);
+	be = idr_find(&tb522fu_session.apm->graph_idr, AW_GRAPH);
+	if (!fe || !be || !fe->start_count || !be->start_count)
+		return;
+	drc = __q6apm_find_module_by_mid(tb522fu_session.apm, be->info, MODULE_ID_IIR_MBDRC);
+	if (!tb522fu_session.ready) {
+		rc = drc ? aw_start(tb522fu_session.apm, drc->instance_id) : -ENOLINK;
+		if (rc || !READ_ONCE(spf_ready)) {
+			rc = rc ?: -ENOLINK;
+			dev_warn(tb522fu_session.apm->dev, "speaker preflight failed: %d\n", rc);
+			goto lost;
+		}
+		tb522fu_session.ready = true;
+		sp_notify(SP_READY, 0);
+		tb522fu_session.ready_at = jiffies;
+		schedule_delayed_work(&sp_work, msecs_to_jiffies(SP_COLD_MS));
+		return;
+	}
+	start = jiffies;
+	if (tb522fu_session.defer_until) {
+		if (time_before(start, tb522fu_session.defer_until)) {
+			schedule_delayed_work(&sp_work, tb522fu_session.defer_until - start);
+			return;
+		}
+		tb522fu_session.defer_until = 0;
+	}
+	done = READ_ONCE(tb522fu_session.meter->done);
+	if (!READ_ONCE(tb522fu_session.meter->periods) || !done) {
+		if (!tb522fu_session.sequence)
+			goto again;
+		rc = -ENOLINK;
+		goto lost;
+	}
+	/* A pilot without progressing PCM is not a playback client. Even the
+	 * largest 64 KiB S16 period completes within 342 ms at 48 kHz. */
+	if (tb522fu_session.last_poll) {
+		unsigned int gap = jiffies_to_msecs(start - tb522fu_session.last_poll);
+		tb522fu_session.max_gap_ms = max(tb522fu_session.max_gap_ms, gap);
+		if (gap >= SP_DEADLINE_MS / 2)
+			dev_info(tb522fu_session.apm->dev, "SP generation=%u seq=%u settled=%#x gap_ms=%u done=%u/%u\n",
+				 sp_generation, tb522fu_session.sequence, tb522fu_session.settled,
+				 gap, tb522fu_session.done, done);
+	}
+	tb522fu_session.last_poll = start;
+	advanced = tb522fu_session.done != done;
+	if (advanced) {
+		tb522fu_session.done = done;
+		tb522fu_session.last_done = start;
+	} else if (time_after_eq(start, tb522fu_session.last_done + msecs_to_jiffies(500))) {
+		rc = -EPIPE;
+		goto lost;
+	}
+	began = ktime_get_ns();
+	cpu = READ_ONCE(current->se.sum_exec_runtime);
+	sleeps = READ_ONCE(current->nvcsw);
+	rc = aw_snapshot(tb522fu_session.apm, sample, drc ? drc->instance_id : 0);
+	returned = jiffies;
+	tb522fu_session.max_get_ms = max(tb522fu_session.max_get_ms, jiffies_to_msecs(returned - start));
+	if (rc < 0)
+		goto lost;
+	if (!READ_ONCE(spf_ready) || time_after_eq(jiffies, start + msecs_to_jiffies(SP_DEADLINE_MS))) {
+		rc = -ETIMEDOUT;
+		goto lost;
+	}
+	if (rc) {
+		unsigned int pending = rc;
+
+		rc = sp_progress(tb522fu_session.settled, pending, advanced);
+		if (rc < 0)
+			goto lost;
+		tb522fu_session.error = -EAGAIN;
+		tb522fu_session.settled = SP_ALL ^ pending;
+		if (rc)
+			sp_notify(SP_PROGRESS, start);
+		goto checked;
+	}
+	tb522fu_session.settled = SP_ALL;
+	tb522fu_session.error = 0;
+	if (!tb522fu_session.sequence)
+		tb522fu_session.first_ms = jiffies_to_msecs(returned - tb522fu_session.ready_at);
+	tb522fu_session.sampled = start;
+	tb522fu_session.changed = 0;
+	for (i = 0; i < SP_LANES; i++)
+		if (sample[i].st != (int)sample[i].re || sample[i].te != 25)
+			tb522fu_session.changed |= BIT(i);
+	memcpy(tb522fu_session.lanes, sample, sizeof(sample));
+	tb522fu_session.sequence++;
+	sp_notify(advanced ? SP_GOOD : SP_STILL, start);
+checked:
+	tb522fu_session.max_check_ms = max(tb522fu_session.max_check_ms, jiffies_to_msecs(jiffies - returned));
+	sp_load.polls++;
+	sp_load.cpu_ns += READ_ONCE(current->se.sum_exec_runtime) - cpu;
+	sp_load.wall_ns += ktime_get_ns() - began;
+	sp_load.sleeps += READ_ONCE(current->nvcsw) - sleeps;
+again:
+	/* Measure the period from the GET start, not from the end of six
+	 * sleeping health checks. Never accumulate a catch-up backlog. */
+	interval = msecs_to_jiffies(tb522fu_session.sequence ? SP_POLL_MS : SP_COLD_MS);
+	now = jiffies;
+	schedule_delayed_work(&sp_work, now - start < interval ? interval - (now - start) : 1);
+	return;
+lost:
+	tb522fu_session.error = rc;
+	tb522fu_session.inhibited = true;
+	sp_notify(SP_LOST, 0);
+}
+
+static ssize_t aw_feedback_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	unsigned int i, age;
+	int off;
+
+	guard(mutex)(&q6apm_graph_lifecycle_lock);
+	if (!tb522fu_session.apm || tb522fu_session.apm != dev_get_drvdata(dev))
+		return sysfs_emit(buf, "idle\n");
+	age = tb522fu_session.sequence ? jiffies_to_msecs(jiffies - tb522fu_session.sampled) : 0;
+	off = sysfs_emit(buf, "generation=%u seq=%u age_ms=%u errno=%d inhibit=%u periods=%u done=%u mmap=%u peak=%u limited=%u changed=%#x settled=%#x first_ms=%u gap_max_ms=%u get_max_ms=%u check_max_ms=%u gap_used=%u\n",
+		sp_generation, tb522fu_session.sequence, age, tb522fu_session.error, tb522fu_session.inhibited,
+		READ_ONCE(tb522fu_session.meter->periods), READ_ONCE(tb522fu_session.meter->done), tb522fu_session.meter->mmap,
+		READ_ONCE(tb522fu_session.meter->peak), READ_ONCE(tb522fu_session.meter->limited),
+		tb522fu_session.changed, tb522fu_session.settled, tb522fu_session.first_ms,
+		tb522fu_session.max_gap_ms, tb522fu_session.max_get_ms, tb522fu_session.max_check_ms,
+		tb522fu_session.gap_used);
+	if (!tb522fu_session.sequence || tb522fu_session.error ||
+	    tb522fu_session.inhibited || age >= SP_DEADLINE_MS)
+		return off;
+	/* Every field in this invariant line was checked by aw_snapshot(). */
+	off += sysfs_emit_at(buf, off, "tx=1 rx=1 mbdrc=1 mask=0x6 xover=600,1200,2400,4000\n");
+	for (i = 0; i < SP_LANES; i++) {
+		struct sp_lane *v = &tb522fu_session.lanes[i];
+		off += sysfs_emit_at(buf, off, "ch=%u re=%u st=%d r0=%d te=%d t0=%d vmax=%#x\n",
+			i, v->re, v->st, v->r0, v->te, v->t0, v->vmax);
+	}
+	return off;
+}
+
+/* Neither command writes gain or generates a vote. '1' remains irreversible.
+ * 'gap' defers one real poll only on an established, entirely silent stream. */
+static ssize_t aw_inhibit_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	guard(mutex)(&q6apm_graph_lifecycle_lock);
+	if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "gap"))
+		return -EINVAL;
+	if (!tb522fu_session.apm || tb522fu_session.apm != dev_get_drvdata(dev))
+		return -ENODEV;
+	if (sysfs_streq(buf, "gap")) {
+		if (tb522fu_session.inhibited || tb522fu_session.gap_used ||
+		    tb522fu_session.sequence < 5 || tb522fu_session.error ||
+		    tb522fu_session.settled != SP_ALL || READ_ONCE(tb522fu_session.meter->peak) ||
+		    READ_ONCE(tb522fu_session.meter->limited) ||
+		    jiffies - tb522fu_session.sampled >= msecs_to_jiffies(SP_POLL_MS))
+			return -EPERM;
+		tb522fu_session.gap_used = true;
+		tb522fu_session.defer_until = tb522fu_session.sampled + msecs_to_jiffies(420);
+		return count;
+	}
+	tb522fu_session.inhibited = true;
+	cancel_delayed_work(&sp_work);
+	return count;
+}
+
+static ssize_t aw_load_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&q6apm_graph_lifecycle_lock);
+	return sysfs_emit(buf, "polls=%llu cpu_ns=%llu wall_ns=%llu sleeps=%llu\n",
+			  sp_load.polls, sp_load.cpu_ns, sp_load.wall_ns, sp_load.sleeps);
+}
+static DEVICE_ATTR(aw_load, 0400, aw_load_show, NULL);
+static DEVICE_ATTR(aw_feedback, 0400, aw_feedback_show, NULL);
+static DEVICE_ATTR(aw_inhibit, 0200, NULL, aw_inhibit_store);
+static struct attribute *aw_attrs[] = {
+	&dev_attr_aw_feedback.attr, &dev_attr_aw_inhibit.attr, &dev_attr_aw_load.attr, NULL
+};
+ATTRIBUTE_GROUPS(aw);
