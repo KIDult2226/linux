@@ -466,6 +466,16 @@ config VIDEO_OV02B10
 	  To compile this driver as a module, choose M here: the module
 	  will be called ov02b10.
 
+config VIDEO_SC820ACS
+	tristate "SmartSens SC820ACS sensor support"
+	select V4L2_CCI_I2C
+	help
+	  Video4Linux2 sensor driver for the SmartSens SC820ACS 8 MP
+	  camera sensor used as the TB522FU front camera.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc820acs.
+
 config VIDEO_OV02E10
 	tristate "OmniVision OV02E10 sensor support"
 	select V4L2_CCI_I2C

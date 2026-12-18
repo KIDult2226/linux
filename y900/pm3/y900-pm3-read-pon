@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Read the TB522FU PON history twice. No writes, PM transitions or full PMIC dumps."""
+import os
+from pathlib import Path
+import time
+
+
+REGMAP = Path('/sys/kernel/debug/regmap/0-00')
+PAGE_BASES = (0x7440, 0x7540)
+LINE_BYTES = len(b'7440: ff\n')  # qcom-spmi-pmic: 16-bit address, 8-bit value
+SUPPORTED_RELEASES = {
+    '7.3.0-tb522fu-loom9',
+    '7.4.0-rc7-tb522fu-loom10',
+}
+
+
+def window(fd, start, size):
+    raw = os.pread(fd, LINE_BYTES * size, LINE_BYTES * start)
+    if len(raw) != LINE_BYTES * size:
+        raise ValueError(f'short regmap read at {start:#x}: {len(raw)} bytes')
+    buf = bytearray(size)
+    for i in range(size):
+        line = raw[i * LINE_BYTES:(i + 1) * LINE_BYTES]
+        buf[i] = int(line[6:8], 16)
+        if line != f'{start + i:04x}: {buf[i]:02x}\n'.encode():
+            raise ValueError(f'unexpected regmap line at {start + i:#x}')
+    return buf
+
+
+def sample(fd):
+    head = window(fd, 0x7444, 4)
+    if head[:2] != b'\x04\x01' or window(fd, 0x7544, 1) != b'\x04':
+        raise ValueError('expected two 128-byte SDAM banks')
+    if not 0x4b <= head[2] <= 0xbf or head[3] > 1:
+        raise ValueError('invalid PON write pointer')
+    pages = b''.join(window(fd, addr, 128) for addr in PAGE_BASES)
+    if pages[4:8] != head or pages[132] != 4 or window(fd, 0x7444, 4) != head:
+        raise ValueError('PON metadata changed during snapshot')
+    return pages
+
+
+def main():
+    node = Path('/sys/bus/spmi/devices/0-00/of_node').resolve(strict=True)
+    if (os.uname().release not in SUPPORTED_RELEASES or
+            Path('/proc/device-tree/compatible').read_bytes() != b'lenovo,y900\0qcom,sm8750\0' or
+            node != Path('/sys/firmware/devicetree/base/soc@0/spmi@c400000/pmic@0') or
+            (REGMAP / 'name').read_text().strip() != 'pmic-spmi' or
+            (REGMAP / 'range').read_text().strip() != '0-ffff'):
+        raise SystemExit('unexpected board, PMIC or regmap geometry')
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    with (REGMAP / 'registers').open('rb', buffering=0) as src:
+        first = sample(src.fileno())
+        second = sample(src.fileno())
+    if first != second:
+        raise SystemExit('inconsistent PON snapshots')
+    print(boot, time.clock_gettime_ns(time.CLOCK_BOOTTIME), first.hex(), second.hex())
+
+
+if __name__ == '__main__':
+    main()

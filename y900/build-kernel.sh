@@ -63,8 +63,14 @@ cp y900/iris/tb522fu-iris-enable.ko "$OUT/"
 llvm-objcopy --dump-section .note.gnu.build-id="$OUT/tb522fu-iris-enable.note" y900/iris/tb522fu-iris-enable.ko
 cp y900/npu/cdsp-session.sh y900/npu/fw.sha256 y900/npu/activate \
 	y900/npu/activate.template y900/npu/install-npu-bundle.sh "$OUT/"
+cp y900/iris/activate.sh "$OUT/activate-iris.sh"
+cp y900/iris/tb522fu-iris-loom10.service "$OUT/"
+cp y900/camera/tb522fu-camera-loom10.service "$OUT/"
+cp y900/pm3/y900-pm3-read-pon y900/pm3/y900-pm3-pon.service "$OUT/"
 ( cd "$OUT"; sha256sum Image Image.gz .config initramfs.cpio.gz modules.tar.gz \
 	Module.symvers System.map sm8750-lenovo-y900-acm.dtb \
 	tb522fu-cdsp-enable.ko tb522fu-cdsp-enable.note \
 	tb522fu-iris-enable.ko tb522fu-iris-enable.note \
-	cdsp-session.sh fw.sha256 activate activate.template install-npu-bundle.sh > SHA256SUMS; ls -lh; sha256sum -c SHA256SUMS )
+	cdsp-session.sh fw.sha256 activate activate.template install-npu-bundle.sh \
+	activate-iris.sh tb522fu-iris-loom10.service tb522fu-camera-loom10.service \
+	y900-pm3-read-pon y900-pm3-pon.service > SHA256SUMS; ls -lh; sha256sum -c SHA256SUMS )

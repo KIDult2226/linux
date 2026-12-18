@@ -1,0 +1,20 @@
+[Unit]
+Description=Read TB522FU PMK8550 reset history once per diagnostic boot
+After=local-fs.target sys-kernel-debug.mount
+ConditionKernelVersion=7.4.0-rc7-tb522fu-loom10
+ConditionPathExists=/var/lib/tb522fu/pm3-pon/armed
+ConditionPathExists=!/var/lib/tb522fu/pm3-pon/%b.capture
+
+[Service]
+Type=oneshot
+UMask=0077
+WorkingDirectory=/var/lib/tb522fu/pm3-pon
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/y900-pm3-read-pon
+StandardOutput=truncate:/var/lib/tb522fu/pm3-pon/%b.capture
+StandardError=journal
+TimeoutStartSec=5s
+NoNewPrivileges=yes
+ReadOnlyPaths=/sys
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Enable SM8750 Iris on TB522FU loom10
+ConditionPathExists=/etc/y900-arch-root
+ConditionKernelVersion=7.4.0-rc7-tb522fu-loom10
+After=systemd-modules-load.service tb522fu-module-index.service multi-user.target greetd.service tb522fu-camera-loom10.service
+Before=shutdown.target graphical.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/grep -Fxq lenovo-tb522fu /etc/tb522fu/board
+ExecStart=/usr/local/libexec/tb522fu-iris-activate
+
+[Install]
+WantedBy=graphical.target

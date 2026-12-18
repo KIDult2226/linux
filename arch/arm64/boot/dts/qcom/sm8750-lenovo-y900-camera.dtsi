@@ -142,3 +142,202 @@
 		bias-disable;
 	};
 };
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * TB522FU front camera: stock slot 1 (cell-index 1), CCI0 master 1,
+ * CSI PHY 3, MCLK1 on GPIO90, RESET1 on GPIO15, no powerdown GPIO.
+ *
+ * Every board-level number below is taken from the stock vendor FDT and
+ * checked by tools/verify_front_dt.py against dts/stock-fdt.dts:
+ *   cam-sensor1      cci-master 1, csiphy-sd-index 3,
+ *                    gpio-req-tbl-label "CAMIF_MCLK1","CAM_RESET1",
+ *                    gpios <&tlmm 90 0 &tlmm 15 0>, gpio-reset index 1,
+ *                    regulator order vio/vdig/vana,
+ *                    cam_vio = pm8010n_l3, cam_vdig = pm8010n_l1,
+ *                    cam_vana = pm8010n_l5,
+ *                    sensor-position-yaw 0, sensor-position-roll 270.
+ *   cam_cci0         master 1 pins: SDA GPIO115, SCL GPIO116.
+ *   cam_csiphy3      csi-vdd-0p9 = pm_v8f_l1, csi-vdd-1p2 = pm_v8g_l3
+ *                    (mainline labels vreg_l1f / vreg_l3g).
+ *
+ * Sensor identity (Android CAMX + vendor sensormodule decode):
+ *   camera1 = FRONT, focalLength 2.759 mm (dumpsys media.camera)
+ *   ofilm_sc820acs_front: slave 0x36, reg 0x3107 = 0xd154, cameraId 1,
+ *   focalLength 2.759, f/2.0 -> unique match SC820ACS.  The decoded values
+ *   are module-level facts; the per-unit ID is still confirmed on hardware.
+ *
+ * Voltage constraint: stock sets cam_vio to 1.84 V, but mainline pm8010
+ * ldo3 is pmic5_pldo502ln whose only low voltages are 1.8 / 2.0 / 2.2 V.
+ * 1.84 V is not representable (regulator core returns -EINVAL); 2.0 V
+ * exceeds the SC820CS I/O limit of 1.9 V.  Use 1.8 V, which is the
+ * nominal SC820CS I/O voltage and matches upstream sm8750-mtp/qrd l3n_1p8.
+ *
+ * CCI0 master 0: i2c-qcom-cci only initializes completions for masters
+ * described in DT, while cci_reset() always waits on master 0.  Enabling
+ * i2c-bus@0 (empty) keeps master 0 initialized and avoids that trap when
+ * only master 1 carries a sensor.  See REPORT.md and the optional
+ * driver-only kernel patch.
+ *
+ * Decoded vendor mode 0: 3264x2448, RAW10, 4 MIPI lanes, 340 MHz link,
+ * HTS 1760 half-pixel clocks (= 3520 pixel clocks), VTS 2500, 30 fps.
+ * 3520 x 2500 x 30 = 264 Mpixel/s for the array; the 340 MHz MIPI link
+ * carries 272 Mpixel/s (10-bit, 4 lanes), i.e. transport is not the array
+ * clock.  The DT declares the 4 lanes and 340 MHz link used by CAMSS/PHY.
+ */
+
+&apps_rsc {
+	regulators-n {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "n";
+
+		/* Stock "ldon1": cam_vdig, 1.2 V; pmic5_nldo502. */
+		vreg_l1n_camera: ldo1 {
+			regulator-name = "vreg_l1n_camera";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Stock "ldon3": cam_vio, stock 1.84 V; mainline discrete
+		 * 1.8/2.0/2.2 V only, so 1.8 V (SC820CS I/O 1.8 V +/-0.1).
+		 */
+		vreg_l3n_camera: ldo3 {
+			regulator-name = "vreg_l3n_camera";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Stock "ldon5": cam_vana, 2.8 V; pmic5_pldo502. */
+		vreg_l5n_camera: ldo5 {
+			regulator-name = "vreg_l5n_camera";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+/* &camss is enabled by the shared camera dtsi (rear OV02B10 part). */
+&camss_csiphy3_in_port {
+	camss_csiphy3_in: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&csiphy3_out>;
+	};
+};
+
+&cci0 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&camera_cci0_default>;
+	pinctrl-1 = <&camera_cci0_sleep>;
+	status = "okay";
+};
+
+/* Keep master 0 initialized even though no sensor sits on it; see header. */
+&cci0_i2c0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	status = "okay";
+
+	sc820acs: camera-sensor@36 {
+		compatible = "smartsens,sc820acs";
+		reg = <0x36>;	/* decoded vendor address; per-unit ID on hardware */
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK1_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&vreg_l5n_camera>;
+		dvdd-supply = <&vreg_l1n_camera>;
+		dovdd-supply = <&vreg_l3n_camera>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&camera_mclk1_default &camera_reset1_default>;
+
+		orientation = <0>; /* V4L2_FWNODE_ORIENTATION_FRONT */
+		rotation = <270>;
+
+		port {
+			sc820acs_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <340000000>;
+				remote-endpoint = <&csiphy3_in>;
+			};
+		};
+	};
+};
+
+&csiphy3 {
+	vdda-0p9-supply = <&vreg_l1f>;
+	vdda-1p2-supply = <&vreg_l3g>;
+	status = "okay";
+};
+
+&csiphy3_in_port {
+	csiphy3_in: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&sc820acs_out>;
+	};
+};
+
+&csiphy3_out_port {
+	csiphy3_out: endpoint {
+		remote-endpoint = <&camss_csiphy3_in>;
+	};
+};
+
+&tlmm {
+	camera_cci0_default: camera-cci0-default-state {
+		sda-pins {
+			pins = "gpio115";
+			function = "cci_i2c_sda";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		scl-pins {
+			pins = "gpio116";
+			function = "cci_i2c_scl";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	camera_cci0_sleep: camera-cci0-sleep-state {
+		sda-pins {
+			pins = "gpio115";
+			function = "cci_i2c_sda";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		scl-pins {
+			pins = "gpio116";
+			function = "cci_i2c_scl";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	camera_mclk1_default: camera-mclk1-default-state {
+		pins = "gpio90";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	camera_reset1_default: camera-reset1-default-state {
+		pins = "gpio15";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};

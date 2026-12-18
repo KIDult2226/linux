@@ -651,7 +651,12 @@ static int __maybe_unused cci_resume_runtime(struct device *dev)
 	if (ret)
 		return ret;
 
-	return cci_init(cci);
+	/* The sensor can lose power without the shared domain collapsing. */
+	ret = cci_reset(cci);
+	if (ret)
+		cci_disable_clocks(cci);
+
+	return ret;
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
@@ -720,9 +725,17 @@ static int cci_probe(struct platform_device *pdev)
 			else if (val == I2C_MAX_FAST_MODE_PLUS_FREQ)
 				master->mode = I2C_MODE_FAST_PLUS;
 		}
-
-		init_completion(&master->irq_complete);
 	}
+
+	/*
+	 * cci_reset() waits on master[0] and the interrupt handler completes
+	 * master[0] for RST_DONE_ACK unconditionally. Initialize every
+	 * completion even when only a subset of the masters is described in
+	 * DT (e.g. CCI0 master 1 only), otherwise reset touches an
+	 * uninitialized completion.
+	 */
+	for (i = 0; i < cci->data->num_masters; i++)
+		init_completion(&cci->master[i].irq_complete);
 
 	/* Memory */
 
@@ -781,7 +794,7 @@ static int cci_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto disable_clocks;
 
-	pm_runtime_set_autosuspend_delay(dev, MSEC_PER_SEC);
+	pm_runtime_set_autosuspend_delay(dev, 50);
 	ret = devm_pm_runtime_set_active_enabled(dev);
 	if (ret)
 		goto disable_clocks;

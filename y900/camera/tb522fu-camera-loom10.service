@@ -1,0 +1,21 @@
+[Unit]
+Description=Bring up TB522FU cameras (OV02B10 rear + SC820ACS front) on loom10
+ConditionPathExists=/etc/y900-arch-root
+ConditionKernelVersion=7.4.0-rc7-tb522fu-loom10
+Before=shutdown.target tb522fu-iris-loom10.service graphical.target
+After=multi-user.target sysinit.target tb522fu-module-index.service systemd-modules-load.service greetd.service systemd-journald.socket basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/grep -Fxq lenovo-tb522fu /etc/tb522fu/board
+ExecCondition=/usr/bin/test /etc/systemd/system/sleep.target -ef /dev/null
+ExecCondition=/usr/bin/grep -Fxq On /sys/class/drm/card1-DSI-1/dpms
+ExecCondition=/usr/bin/grep -Fxq enabled /sys/class/drm/card1-DSI-1/enabled
+Environment=CAMSS=/dev/media/by-path/platform-ad27000.isp-media-controller
+ExecStart=/usr/bin/modprobe -a camcc_sm8750 cambistmclkcc_sm8750 i2c_qcom_cci phy_qcom_mipi_csi2 v4l2-cci sc820acs ov02b10 qcom_camss
+ExecStart=/usr/bin/udevadm wait --timeout=8 ${CAMSS}
+ExecStart=/usr/bin/bash -o pipefail -c 'media-ctl -d "$$CAMSS" -p | grep -E "^- entity [0-9]+: (ov02b10|sc820acs) "'
+
+[Install]
+WantedBy=graphical.target
