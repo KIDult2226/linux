@@ -22,7 +22,7 @@ for m in snd_q6apm q6apm_dai snd_soc_aw88461 snd_soc_sc8280xp; do
     ck test "$(modinfo -F vermagic "$m" 2>/dev/null)" = "$rel SMP preempt mod_unload aarch64"
 done
 ck test -f /usr/lib/firmware/qcom/sm8750/TB522FU-skt-tplg.bin
-ck test "$(sha256sum /usr/lib/firmware/qcom/sm8750/TB522FU-skt-tplg.bin | cut -d' ' -f1)" = 2333dcb86b0b520a4ed1cb511848bab43d1b0ba483fbdf01840d3f023a29e35c
+ck test "$(sha256sum /usr/lib/firmware/qcom/sm8750/TB522FU-skt-tplg.bin | cut -d' ' -f1)" = c6bcf81236c6b6acf84763164cc27a5b0b416ac21098fdf76ad2c964f73a1db2
 ck test "$(sha256sum /usr/lib/firmware/qcom/sm8750/lenovo/tb522fu/aw88461_acf.bin | cut -d' ' -f1)" = 6cfebc681b481343c7b7505b1e956e7a3e1f1fefde57c8beec2e02ff4f3a5986
 say "== modprobe options =="
 modprobe -c | grep -E '^options (snd_q6apm|q6apm_dai|snd_soc_aw88461) ' || true

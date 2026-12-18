@@ -36,10 +36,10 @@ static bool __init missing(const char *path)
 
 static int __init vi_init(void)
 {
-	static const u32 pins[] = { 0x16f, 0x170, 0x171 };
-	static const u32 cpu[] = { 0x172, 0x28 };
-	static const u32 codec[] = { 0x176, 0x177, 0x178, 0x179, 0x17a, 0x17b };
-	static const u32 platform[] = { 0x175 };
+	static const u32 pins[] = { 0x17a, 0x17b, 0x17c };
+	static const u32 cpu[] = { 0x17d, 0x28 };
+	static const u32 codec[] = { 0x181, 0x182, 0x183, 0x184, 0x185, 0x186 };
+	static const u32 platform[] = { 0x180 };
 	static const u32 clocks[] = { 0x95, 0x25, 1 };
 	struct platform_device *pdev;
 	struct device_node *np;
@@ -85,4 +85,4 @@ static int __init vi_init(void)
 }
 module_init(vi_init);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("TB522FU loom9 pre-coldplug secondary TDM input");
+MODULE_DESCRIPTION("TB522FU loom10 pre-coldplug secondary TDM input");

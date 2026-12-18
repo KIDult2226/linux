@@ -18,6 +18,10 @@ for m in snd-q6apm q6apm-dai snd-soc-aw88461 snd-soc-sc8280xp tb522fu_vi; do
   say "  $m: $(modinfo -F name -F depends -F parm "$p" 2>/dev/null | tr '\n' ' ')"
 done
 ck bash -c "[[ -e /proc/device-tree/sound/vi-feedback-dai-link || -e /sys/firmware/devicetree/base/sound/vi-feedback-dai-link ]]"
+ck bash -c "lsmod | awk '\$1==\"tb522fu_vi\"{found=1} END{exit !found}'"
+ck bash -c "[[ \$(cat /sys/module/snd_q6apm/parameters/iir_mbdrc_enable 2>/dev/null) == N ]]"
+ck bash -c "[[ \$(cat /sys/module/q6apm_dai/parameters/pcm_bound 2>/dev/null) == Y ]]"
+ck bash -c "[[ \$(cat /sys/module/snd_soc_aw88461/parameters/monitor 2>/dev/null) == Y ]]"
 ck bash -c "grep -q 'TB522FU' /proc/asound/cards 2>/dev/null"
 ck bash -c "[[ \$(sha256sum /usr/lib/firmware/qcom/sm8750/TB522FU-skt-tplg.bin | cut -d' ' -f1) == \$(sha256sum '$pkg/firmware/TB522FU-skt-tplg.bin' | cut -d' ' -f1) ]]"
 ck bash -c "[[ \$(sha256sum /usr/lib/firmware/qcom/sm8750/lenovo/tb522fu/aw88461_acf.bin | cut -d' ' -f1) == \$(sha256sum '$pkg/firmware/aw88461_acf.bin' | cut -d' ' -f1) ]]"

@@ -14,7 +14,7 @@ bash <package>/scripts/board-acceptance.sh --profile guarded
 - 五个模块 name/vermagic/depends 与包一致;无 `snd_q6apm`/`snd_soc_aw88461` 加载失败。
 - `/proc/device-tree/sound/vi-feedback-dai-link` 存在;`tb522fu_vi.ko` 已加载。
 - `modprobe -c` 显示 `options snd_q6apm iir_mbdrc_enable=0`, `options q6apm_dai pcm_bound=1`(guarded), `options snd_soc_aw88461 monitor=1`。
-- 固件 SHA:`TB522FU-skt-tplg.bin` 2333dcb8...,`aw88461_acf.bin` 6cfebc68...。
+- 固件 SHA:`TB522FU-skt-tplg.bin` c6bcf812...,`aw88461_acf.bin` 6cfebc68...。
 
 ## 2. 启动日志关键行
 - `SKTune graph=40 iid=... bytes=11120 rc=0`

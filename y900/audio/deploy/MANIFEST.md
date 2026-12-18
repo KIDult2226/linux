@@ -24,14 +24,14 @@
 - Awinic monitor:`R/aw-monitor/` GPL 测试 `ALL PASS`(ACF dump 一致、2 组 1854 cases 降额、safety/negative tests 全过)。
 
 ## 第二轮增量
-- 拓扑新增原厂 `MODULE_ID_VOL_CTRL` 实例 0x4057(`device40.vol_ctrl1`,位于 SKT 与 MFC2 之间);`audioreach.c` 发送 `PARAM_ID_VOL_CTRL_MASTER_GAIN=0x2000`。新拓扑 26,184 B,`2333dcb8...`,24 widget;旧 23 widget 除 SKT Mojito 外配置不变。
+- 拓扑新增原厂 `MODULE_ID_VOL_CTRL` 实例 0x4057(`device40.vol_ctrl1`,位于 SKT 与 MFC2 之间);`audioreach.c` 发送 `PARAM_ID_VOL_CTRL_MASTER_GAIN=0x2000`。新拓扑 26,184 B,`c6bcf812...`,24 widget;旧 23 widget 除 SKT Mojito 外配置不变。
 - `snd-q6apm.ko` 更新为 `f5add4c6...`(SAL/SPLITTER 支持);`snd-soc-aw88461.ko` 增加显式 `aw88461_dsp_write_vmax()` sink,对齐反汇编证实的内核 no-op 消息路径,更新为 `dd60efe6...`;原厂 PAL setParam VMAX 路径仍未实现。
 - 主图 limiter 0x40cf 在原厂 GSL 中 `enable_lim=0`、MSIIR 0x40e6 `PARAM_ID_MODULE_ENABLE=0`;活跃 limiter 在 companion 0x4012。sync 0x40d0、未知 0x45b4(0x0700105b)仍需 companion/图重建,未凭空插入。
 
 ## 第三轮增量
-- `firmware/experimental/TB522FU-stock-ll-prot-iir-tplg.bin`(26,756 B,`30ac47ff...`):在 MFC2 与 SP_RX 之间加入原厂 SAL limiter 0x4012,携带 ACDB 完整 36 B limiter 配置;`audioreach.c` SAL 分支在 `module->data` 存在时原样发送 opaque config。主 `firmware/TB522FU-skt-tplg.bin` 仍保留仅 volume 的 26,184 B 版本,待上机先验证后再择机切换。
-- `snd-q6apm.ko` 更新为 `0e10fa2a...`(SAL 支持)。
-- `firmware/experimental/TB522FU-stock-ll-full-iir-tplg.bin`(28,256 B,`fb0c0119...`):完整 companion 候选 SAL 0x4012 -> logger 0x4617 -> SP_RX 0x49fb -> SPLITTER 0x418e -> logger 0x4007 -> TDM_SINK 0x49f6(splitter 104 B opaque config);sync 0x40d0 与 0x45b4 仍未接入。
+- `firmware/experimental/TB522FU-stock-ll-prot-iir-tplg.bin`(26,756 B,`b90d3952...`):在 MFC2 与 SP_RX 之间加入原厂 SAL limiter 0x4012,携带 ACDB 完整 36 B limiter 配置;`audioreach.c` SAL 分支在 `module->data` 存在时原样发送 opaque config。主 `firmware/TB522FU-skt-tplg.bin` 仍保留仅 volume 的 26,184 B 版本,待上机先验证后再择机切换。
+- `snd-q6apm.ko` 更新为 `f5add4c6...`(SAL/SPLITTER 支持)。
+- `firmware/experimental/TB522FU-stock-ll-full-iir-tplg.bin`(28,256 B,`4b14abf6...`):完整 companion 候选 SAL 0x4012 -> logger 0x4617 -> SP_RX 0x49fb -> SPLITTER 0x418e -> logger 0x4007 -> TDM_SINK 0x49f6(splitter 104 B opaque config);sync 0x40d0 与 0x45b4 仍未接入。
 - StockDAX ARM64 profile pack:`stockdax/pack/{landscape,portrait,game}` + user service + `switch-stockdax-profile.sh` 已生成并通过 SHA 校验;未部署。
 
 ## 已知限制
