@@ -1,3 +1,19 @@
+> [!IMPORTANT]
+> **Y900 / 8E (SM8750) fork modifications** — maintained by [KIDult2226](https://github.com/KIDult2226) · part of the [Y900 / TB522FU Linux porting hub](https://github.com/KIDult2226/y900-porting).
+>
+> **通用 / Universal**
+> - Linux 7.4 master `93204efc` rebase; Rust binder PID-namespace freezer fix (`use_freezer=true`), `PROC_CHILDREN`, ZRAM (LZ4), UCLAMP and MGLRU support.
+> - Kernel build pipeline (`y900/build-kernel.sh`) with GitHub Actions artifact generation and checksum manifest; Y900 SD/NPU external modules built together with the kernel.
+>
+> **Y900 / 8E (SM8750) 专用 / specific**
+> - TB522FU / SM8750 device tree and overlays: dual DSI NT36536E panel (`keep_panel_on` retention), NT36536 touch panel-follower sequencing, MSM Adreno A8xx, GPUCC/SMMU, QUP/I2C/SPI, UFS/SDCC2.
+> - qcom_battmgr energy/power properties, Q6APM/AudioReach + AW88461 audio, CAMSS/OV02B10/SC820ACS cameras, CDSP/NPU one-shot activation module (`y900/npu/tb522fu-cdsp-enable.ko`).
+> - Every kernel update rebuilds and packages the NPU module/bundle; `prepare-boot-loom10.sh` installs the matching NPU bundle before boot selection.
+>
+> **Branch**: `y900/loom10` · **Release**: [`y900-loom10-20261218`](https://github.com/KIDult2226/linux/releases/tag/y900-loom10-20261218) · Compiled image, modules, DTB and NPU bundle are attached to the release.
+>
+> ---
+
 Linux kernel
 ============
 
