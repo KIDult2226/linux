@@ -19,6 +19,7 @@
 #include <linux/input.h>
 #include <linux/input/mt.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -33,6 +34,8 @@
 #define LY_BAUD 921600
 #define LY_COMMAND_SIZE 14
 #define LY_BACKLIGHT_MAX 1
+/* The detachable keyboard sends 0x16 about every 400 ms when idle. */
+#define LY_LINK_TIMEOUT msecs_to_jiffies(3000)
 #define U KEY_UNKNOWN
 
 /* HID keyboard page -> Linux key codes, matching the stock Lenovo table. */
@@ -81,6 +84,9 @@ struct ly_keyboard {
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *wake_on, *wake_off;
 	struct delayed_work detect_work;
+	struct delayed_work link_work;
+	unsigned long last_report;
+	bool online;
 	struct mutex lock, tx_lock;
 	struct completion echo_complete;
 	struct led_classdev backlight;
@@ -193,6 +199,45 @@ static void ly_report_touch(struct ly_keyboard *kb, const u8 *data)
 	kb->touch_reports++;
 }
 
+/* Called with lock held. A magnet powers the port even on passive covers. */
+static void ly_set_online(struct ly_keyboard *kb, bool online)
+{
+	if (kb->online == online)
+		return;
+	kb->online = online;
+	input_report_switch(kb->switches, SW_TABLET_MODE, !online);
+	input_sync(kb->switches);
+}
+
+static void ly_report_seen(struct ly_keyboard *kb)
+{
+	kb->last_report = jiffies;
+	if (!kb->online) {
+		ly_set_online(kb, true);
+		mod_delayed_work(system_wq, &kb->link_work, LY_LINK_TIMEOUT);
+	}
+}
+
+static void ly_link_work(struct work_struct *work)
+{
+	struct ly_keyboard *kb = container_of(to_delayed_work(work),
+					     struct ly_keyboard, link_work);
+	unsigned long deadline, now;
+
+	mutex_lock(&kb->lock);
+	if (!kb->stopping && kb->online) {
+		deadline = kb->last_report + LY_LINK_TIMEOUT;
+		now = jiffies;
+		if (time_before(now, deadline)) {
+			mod_delayed_work(system_wq, &kb->link_work, deadline - now);
+		} else {
+			ly_release_input(kb);
+			ly_set_online(kb, false);
+		}
+	}
+	mutex_unlock(&kb->lock);
+}
+
 static size_t ly_receive(struct serdev_device *serdev, const u8 *data, size_t count)
 {
 	struct ly_keyboard *kb = serdev_device_get_drvdata(serdev);
@@ -225,6 +270,7 @@ static size_t ly_receive(struct serdev_device *serdev, const u8 *data, size_t co
 		}
 		if (kb->payload[0] == 0x16) {
 			kb->sync_reports++;
+			ly_report_seen(kb);
 			if (kb->restore_backlight && !kb->tx && !kb->lid_closed)
 				schedule_work(&kb->backlight_work);
 			continue;
@@ -233,10 +279,12 @@ static size_t ly_receive(struct serdev_device *serdev, const u8 *data, size_t co
 			continue;
 		switch (kb->payload[0]) {
 		case 0x11:
-			if (ly_valid_keyboard(kb->payload, length))
-				ly_report_keyboard(kb, kb->payload + 2);
-			else
+			if (!ly_valid_keyboard(kb->payload, length)) {
 				kb->rejected++;
+				break;
+			}
+			ly_report_seen(kb);
+			ly_report_keyboard(kb, kb->payload + 2);
 			break;
 		case 0x12:
 			if (ly_valid_consumer(kb->payload, length))
@@ -245,10 +293,12 @@ static size_t ly_receive(struct serdev_device *serdev, const u8 *data, size_t co
 				kb->rejected++;
 			break;
 		case 0x13:
-			if (ly_valid_touch(kb->payload, length))
-				ly_report_touch(kb, kb->payload);
-			else
+			if (!ly_valid_touch(kb->payload, length)) {
 				kb->rejected++;
+				break;
+			}
+			ly_report_seen(kb);
+			ly_report_touch(kb, kb->payload);
 			break;
 		}
 	}
@@ -402,6 +452,7 @@ static void ly_backlight_work(struct work_struct *work)
 static void ly_power_off(struct ly_keyboard *kb)
 {
 	kb->powered = false;
+	ly_set_online(kb, false);
 	kb->receiver.length = 0;
 	if (kb->opened && !kb->tx)
 		serdev_device_write_flush(kb->serdev);
@@ -462,8 +513,6 @@ static void ly_detect_work(struct work_struct *work)
 	} else if (!attached && kb->powered) {
 		ly_power_off(kb);
 	}
-	input_report_switch(kb->switches, SW_TABLET_MODE, !attached);
-	input_sync(kb->switches);
 out:
 	mutex_unlock(&kb->lock);
 	mutex_unlock(&kb->tx_lock);
@@ -516,6 +565,18 @@ static ssize_t statistics_show(struct device *dev, struct device_attribute *attr
 	return length;
 }
 static DEVICE_ATTR_RO(statistics);
+
+static ssize_t keyboard_online_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	bool online;
+
+	mutex_lock(&kb->lock);
+	online = kb->online;
+	mutex_unlock(&kb->lock);
+	return sysfs_emit(buf, "%u\n", online);
+}
+static DEVICE_ATTR_RO(keyboard_online);
 
 static ssize_t rgb_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -678,6 +739,7 @@ static DEVICE_ATTR_RW(speed);
 
 static struct attribute *ly_attrs[] = {
 	&dev_attr_statistics.attr,
+	&dev_attr_keyboard_online.attr,
 	&dev_attr_rgb.attr,
 	&dev_attr_mode.attr,
 	&dev_attr_speed.attr,
@@ -698,6 +760,7 @@ static void ly_stop(void *data)
 		kb->irqs_enabled = false;
 	}
 	cancel_delayed_work_sync(&kb->detect_work);
+	disable_delayed_work_sync(&kb->link_work);
 	cancel_work_sync(&kb->backlight_work);
 	mutex_lock(&kb->tx_lock);
 	mutex_lock(&kb->lock);
@@ -741,6 +804,7 @@ static int ly_probe(struct serdev_device *serdev)
 	init_completion(&kb->echo_complete);
 	INIT_WORK(&kb->backlight_work, ly_backlight_work);
 	INIT_DELAYED_WORK(&kb->detect_work, ly_detect_work);
+	INIT_DELAYED_WORK(&kb->link_work, ly_link_work);
 	serdev_device_set_drvdata(serdev, kb);
 	serdev_device_set_client_ops(serdev, &ly_serdev_ops);
 	kb->vcc3 = devm_gpiod_get(dev, "vcc3-enable", GPIOD_OUT_LOW);
