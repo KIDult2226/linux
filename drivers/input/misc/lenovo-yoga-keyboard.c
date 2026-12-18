@@ -90,6 +90,7 @@ struct ly_keyboard {
 	unsigned int backlight_level;
 	u8 rgb[3];
 	u8 rgb_mode;
+	u8 rgb_speed;
 	u64 tx_echoes, tx_errors, replies;
 	struct ly_receiver receiver;
 	u8 payload[LY_FRAME_MAX];
@@ -299,34 +300,59 @@ static int ly_command(struct ly_keyboard *kb, const u8 *command)
 	return ret;
 }
 
-/* Stock RGB mode table (vendor rgb_mode[]): NO, ALWAYS_LIGHT, BREATHE, PULSE, FLASH, BLINK. */
+/* Stock RGB mode table (vendor rgb_mode[]): NO, ALWAYS_LIGHT, BREATHE, PULSE, FLASH, BLINK.
+ * Stock userspace names mode 2 "color_pulse" and mode 3 "breathe"; mode 3 uses
+ * an all-zero RGB triple plus a period in the 11-byte firmware packet.
+ */
 static const char *const ly_rgb_mode_names[] = {
-	"no", "always", "breathe", "pulse", "flash", "blink",
+	"no", "always", "color_pulse", "breathe", "flash", "blink",
 };
+static const char *const ly_rgb_speed_names[] = {
+	"slow", "medium", "fast",
+};
+static const u8 ly_rgb_speed_periods[] = { 2, 4, 7 };
 
 /* Caller holds tx_lock. Stock setting writes require an echo, not a reply. */
 static int ly_apply_backlight(struct ly_keyboard *kb, unsigned int level)
 {
+	/* Stock KeyboardInfo.setRGBBacklight() emits an 11-byte packet:
+	 * 6a 09 39 07 <mode> <r> <g> <b> <period> 00 <times>
+	 * and pads it to 14 bytes for the firmware command channel.
+	 * The legacy 0x34 enable/disable packet is sent first so it cannot
+	 * overwrite the final RGB/effect state.
+	 */
 	u8 rgb[LY_COMMAND_SIZE] = { 0x6a, 9, 0x39, 7, 1, 0, 0, 0 };
 	/* Stock accepts 228 as enabled; 0x34 alone did not dim RGB mode. */
 	u8 brightness[LY_COMMAND_SIZE] = { 0x6a, 3, 0x34, 1, level ? 228 : 0 };
-	u8 mode, r, g, b;
+	u8 mode, r, g, b, speed;
 	int ret;
 
 	mutex_lock(&kb->lock);
-	mode = kb->rgb_mode;
+	mode = level ? kb->rgb_mode : 0;
 	r = level ? kb->rgb[0] : 0;
 	g = level ? kb->rgb[1] : 0;
 	b = level ? kb->rgb[2] : 0;
+	speed = kb->rgb_speed;
 	mutex_unlock(&kb->lock);
+	/* Stock "breathe" (mode 3) deliberately sends an all-zero RGB triple;
+	 * the firmware renders its built-in white breathing pattern instead.
+	 */
+	if (mode == 3) {
+		r = 0;
+		g = 0;
+		b = 0;
+	}
 	rgb[4] = mode;
 	rgb[5] = r;
 	rgb[6] = g;
 	rgb[7] = b;
+	rgb[8] = (mode >= 2) ? ly_rgb_speed_periods[speed] : 0;
+	rgb[9] = 0;
+	rgb[10] = 0;
 
-	ret = ly_command(kb, rgb);
+	ret = ly_command(kb, brightness);
 	if (!ret)
-		ret = ly_command(kb, brightness);
+		ret = ly_command(kb, rgb);
 	mutex_lock(&kb->lock);
 	/* A failed command is not retried periodically by sync traffic. */
 	kb->restore_backlight = false;
@@ -598,10 +624,63 @@ static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(mode);
 
+static ssize_t speed_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	u8 speed;
+
+	mutex_lock(&kb->lock);
+	speed = kb->rgb_speed;
+	mutex_unlock(&kb->lock);
+	return sysfs_emit(buf, "%s\n", speed < ARRAY_SIZE(ly_rgb_speed_names) ?
+			  ly_rgb_speed_names[speed] : "unknown");
+}
+
+static ssize_t speed_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	char tmp[16];
+	unsigned int speed, i, level;
+	bool found = false, apply;
+	int ret = 0;
+
+	if (count >= sizeof(tmp))
+		return -EINVAL;
+	snprintf(tmp, sizeof(tmp), "%s", buf);
+	strim(tmp);
+	if (kstrtou32(tmp, 0, &speed) == 0) {
+		found = speed < ARRAY_SIZE(ly_rgb_speed_names);
+	} else {
+		for (i = 0; i < ARRAY_SIZE(ly_rgb_speed_names); i++) {
+			if (sysfs_streq(tmp, ly_rgb_speed_names[i])) {
+				speed = i;
+				found = true;
+				break;
+			}
+		}
+	}
+	if (!found)
+		return -EINVAL;
+
+	mutex_lock(&kb->tx_lock);
+	mutex_lock(&kb->lock);
+	kb->rgb_speed = speed;
+	level = kb->backlight_level;
+	apply = kb->powered && !kb->lid_closed && !kb->stopping;
+	mutex_unlock(&kb->lock);
+	if (apply)
+		ret = ly_apply_backlight(kb, level);
+	mutex_unlock(&kb->tx_lock);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(speed);
+
 static struct attribute *ly_attrs[] = {
 	&dev_attr_statistics.attr,
 	&dev_attr_rgb.attr,
 	&dev_attr_mode.attr,
+	&dev_attr_speed.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(ly);
@@ -779,6 +858,7 @@ static int ly_probe(struct serdev_device *serdev)
 		kb->rgb[1] = 100;
 		kb->rgb[2] = 100;
 		kb->rgb_mode = 1; /* ALWAYS_LIGHT */
+		kb->rgb_speed = 2; /* stock default effect speed setting */
 		ret = devm_led_classdev_register(dev, &kb->backlight);
 		if (ret)
 			return ret;
