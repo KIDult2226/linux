@@ -11,6 +11,7 @@
 #include <linux/sort.h>
 #include <linux/clk.h>
 #include <linux/bitmap.h>
+#include <linux/y900_trace.h>
 
 #include "dpu_kms.h"
 #include "dpu_trace.h"
@@ -68,6 +69,8 @@ static u64 _dpu_core_perf_calc_bw(const struct dpu_perf_cfg *perf_cfg,
 	drm_atomic_crtc_state_for_each_plane_state(plane, plane_state, state)
 		crtc_plane_bw += to_dpu_plane_state(plane_state)->plane_fetch_bw;
 
+	y900_pr("Y900BWSUM crtc%d raw=%llu\n", state->crtc->base.id,
+		(unsigned long long)crtc_plane_bw);
 	bw_factor = perf_cfg->bw_inefficiency_factor;
 	if (bw_factor) {
 		crtc_plane_bw *= bw_factor;
@@ -95,6 +98,11 @@ static u64 _dpu_core_perf_calc_clk(const struct dpu_perf_cfg *perf_cfg,
 	mode = &state->adjusted_mode;
 
 	mode_clk = (u64)mode->vtotal * mode->hdisplay * drm_mode_vrefresh(mode);
+	/* Mixers process horizontal parts concurrently. Plane clocks below
+	 * are already per pipe and must not be divided a second time.
+	 */
+	mode_clk = DIV_ROUND_UP_ULL(mode_clk,
+				  max(1U, dpu_crtc_get_num_lm(state)));
 
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
 		pstate = to_dpu_plane_state(plane->state);
@@ -127,6 +135,8 @@ static void _dpu_core_perf_calc_crtc(const struct dpu_core_perf *core_perf,
 	}
 
 	perf->bw_ctl = _dpu_core_perf_calc_bw(perf_cfg, state);
+	y900_pr("Y900BWCALC crtc%d bw_ctl=%llu\n", crtc->base.id,
+	       (unsigned long long)perf->bw_ctl);
 	perf->max_per_pipe_ib = perf_cfg->min_dram_ib;
 	perf->core_clk_rate = _dpu_core_perf_calc_clk(perf_cfg, crtc, state);
 	DRM_DEBUG_ATOMIC(
@@ -144,6 +154,15 @@ static void dpu_core_perf_aggregate(struct drm_device *ddev,
 	struct drm_crtc *tmp_crtc;
 
 	drm_for_each_crtc(tmp_crtc, ddev) {
+		{
+			struct dpu_crtc_state *y900_st =
+				tmp_crtc->state ? to_dpu_crtc_state(tmp_crtc->state) : NULL;
+
+			y900_pr("Y900AGG crtc%d en=%d ct=%d st=%d bw=%llu\n",
+			       tmp_crtc->base.id, tmp_crtc->enabled,
+			       dpu_crtc_get_client_type(tmp_crtc), y900_st != NULL,
+			       y900_st ? (unsigned long long)y900_st->new_perf.bw_ctl : 0ULL);
+		}
 		if (tmp_crtc->enabled &&
 		    curr_client_type == dpu_crtc_get_client_type(tmp_crtc)) {
 			dpu_cstate = to_dpu_crtc_state(tmp_crtc->state);
@@ -152,6 +171,10 @@ static void dpu_core_perf_aggregate(struct drm_device *ddev,
 						    dpu_cstate->new_perf.max_per_pipe_ib);
 
 			perf->bw_ctl += dpu_cstate->new_perf.bw_ctl;
+			y900_pr("Y900PERF crtc%d bw=%llu ib=%llu\n",
+			       tmp_crtc->base.id,
+			       (unsigned long long)dpu_cstate->new_perf.bw_ctl,
+			       (unsigned long long)dpu_cstate->new_perf.max_per_pipe_ib);
 
 			DRM_DEBUG_ATOMIC("crtc=%d bw=%llu\n",
 					 tmp_crtc->base.id,
@@ -192,10 +215,26 @@ int dpu_core_perf_crtc_check(struct drm_crtc *crtc,
 
 	dpu_core_perf_aggregate(crtc->dev, dpu_crtc_get_client_type(crtc), &perf);
 
+	/*
+	 * aggregate() reads tmp_crtc->state, i.e. the *old* state for the crtc
+	 * being validated.  Swap that stale contribution for the value we just
+	 * computed for the new state.
+	 */
+	if (crtc->enabled && crtc->state) {
+		struct dpu_crtc_state *y900_old = to_dpu_crtc_state(crtc->state);
+
+		perf.bw_ctl -= y900_old->new_perf.bw_ctl;
+		perf.bw_ctl += dpu_cstate->new_perf.bw_ctl;
+		perf.max_per_pipe_ib = max(perf.max_per_pipe_ib,
+					    dpu_cstate->new_perf.max_per_pipe_ib);
+	}
+
 	/* convert bandwidth to kb */
 	bw = DIV_ROUND_UP_ULL(perf.bw_ctl, 1000);
 	DRM_DEBUG_ATOMIC("calculated bandwidth=%uk\n", bw);
 
+	y900_pr("Y900BWCHK crtc%d bw=%u thr=%u\n", crtc->base.id, bw,
+	       kms->perf.perf_cfg->max_bw_high);
 	threshold = kms->perf.perf_cfg->max_bw_high;
 
 	DRM_DEBUG_ATOMIC("final threshold bw limit = %d\n", threshold);

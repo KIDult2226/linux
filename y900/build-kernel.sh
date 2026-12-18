@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Build Y900/TB522FU loom10 kernel + ABI-matched modules on GitHub Actions.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+OUT=${OUT:-$ROOT/artifacts}
+INIT=/tmp/loom10-initramfs.cpio.gz
+mkdir -p "$OUT"
+rm -rf /tmp/loom10-empty
+mkdir -p /tmp/loom10-empty
+(cd /tmp/loom10-empty && find . -mindepth 1 -print0 | cpio --null -o --quiet -H newc | gzip -n) > "$INIT"
+
+cp y900/loom10.config .config
+scripts/config --file .config --set-str INITRAMFS_SOURCE "$INIT"
+# Keep the device hardware paths, drop unrelated desktop/x86 drivers to keep CI fast.
+scripts/config --file .config \
+	--disable DRM_NOUVEAU --disable DRM_AMDGPU --disable DRM_I915 --disable DRM_XE \
+	--disable DRM_RADEON --disable MLX4_CORE --disable MLX5_CORE \
+	--disable IWLWIFI --disable IWLMVM --disable SND_HDA --disable SND_HDA_INTEL \
+	--disable BTRFS_FS --disable XFS_FS --disable MEDIA_USB_SUPPORT
+make ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 olddefconfig
+
+while IFS= read -r req; do
+	[[ "$req" == CONFIG_*=* ]] || continue
+	grep -Fqx "$req" .config || { echo "Missing kernel requirement: $req" >&2; exit 1; }
+done < y900/droidloom.fragment
+
+REL=$(make -s ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 kernelrelease)
+echo "Building $REL"
+
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 qcom/sm8750-lenovo-y900-acm.dtb
+make -k -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 vmlinux modules
+
+stage=$(mktemp -d /tmp/loom10-stage.XXXXXX)
+mkdir -p "$stage/usr/lib"
+ln -s usr/lib "$stage/lib"
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 INSTALL_MOD_PATH="$stage" INSTALL_MOD_STRIP=1 modules_install
+lib="$stage/usr/lib/modules/$REL"
+[ -L "$lib/build" ] && unlink "$lib/build"
+
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/sd" modules
+install -Dm644 y900/sd/tb522fu_sd.ko "$lib/extra/tb522fu_sd.ko"
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/npu" modules
+install -Dm644 y900/npu/tb522fu-cdsp-enable.ko "$lib/extra/tb522fu-cdsp-enable.ko"
+
+if command -v depmod >/dev/null; then
+	depmod -b "$stage" -ae -F System.map "$REL"
+fi
+
+( cd "$stage"; tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - usr/lib/modules | gzip -n > "$OUT/modules.tar.gz" )
+python3 y900/mkinitramfs.py --ref y900/arch-initramfs-final.cpio.gz --modules "$OUT/modules.tar.gz" --out "$INIT"
+
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 Image Image.gz
+cp arch/arm64/boot/Image arch/arm64/boot/Image.gz "$OUT/"
+cp .config Module.symvers System.map "$OUT/"
+cp arch/arm64/boot/dts/qcom/sm8750-lenovo-y900-acm.dtb "$OUT/"
+cp "$INIT" "$OUT/initramfs.cpio.gz"
+cp y900/npu/tb522fu-cdsp-enable.ko "$OUT/"
+llvm-objcopy --dump-section .note.gnu.build-id="$OUT/tb522fu-cdsp-enable.note" y900/npu/tb522fu-cdsp-enable.ko
+cp y900/npu/cdsp-session.sh y900/npu/fw.sha256 y900/npu/activate \
+	y900/npu/activate.template y900/npu/install-npu-bundle.sh "$OUT/"
+( cd "$OUT"; sha256sum Image Image.gz .config initramfs.cpio.gz modules.tar.gz \
+	Module.symvers System.map sm8750-lenovo-y900-acm.dtb \
+	tb522fu-cdsp-enable.ko tb522fu-cdsp-enable.note cdsp-session.sh fw.sha256 \
+	activate activate.template install-npu-bundle.sh > SHA256SUMS; ls -lh; sha256sum -c SHA256SUMS )

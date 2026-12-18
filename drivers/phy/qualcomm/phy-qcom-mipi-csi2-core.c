@@ -159,7 +159,8 @@ static int phy_qcom_mipi_csi2_power_on(struct phy *phy)
 
 	ops->reset(csi2phy);
 
-	ops->hw_version_read(csi2phy);
+	if (ops->hw_version_read)
+		ops->hw_version_read(csi2phy);
 
 	ret = ops->lanes_enable(csi2phy, &csi2phy->stream_cfg);
 	if (ret)
@@ -350,7 +351,7 @@ static int phy_qcom_mipi_csi2_probe(struct platform_device *pdev)
 	struct phy *generic_phy;
 	int ret;
 
-	csi2phy = devm_kzalloc_obj(dev, *csi2phy);
+	csi2phy = devm_kzalloc(dev, sizeof(*csi2phy), GFP_KERNEL);
 	if (!csi2phy)
 		return -ENOMEM;
 
@@ -443,6 +444,7 @@ static int phy_qcom_mipi_csi2_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id phy_qcom_mipi_csi2_of_match_table[] = {
+	{ .compatible	= "qcom,sm8750-csi2-phy", .data = &mipi_csi2_dphy_sm8750 },
 	{ .compatible	= "qcom,x1e80100-csi2-phy", .data = &mipi_csi2_dphy_4nm_x1e },
 	{ }
 };

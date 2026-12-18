@@ -136,6 +136,7 @@ struct dpu_crtc_frame_event {
  * @enabled       : whether the DPU CRTC is currently enabled. updated in the
  *                  commit-thread, not state-swap time which is earlier, so
  *                  safe to make decisions on during VBLANK on/off work
+ * @color_update_pending: REGDMA color programming must be retried by the commit thread
  * @feature_list  : list of color processing features supported on a crtc
  * @active_list   : list of color processing features are active
  * @dirty_list    : list of color processing features are dirty
@@ -164,6 +165,7 @@ struct dpu_crtc {
 	u64 play_count;
 	ktime_t vblank_cb_time;
 	bool enabled;
+	bool color_update_pending;
 
 	struct list_head feature_list;
 	struct list_head active_list;
@@ -210,7 +212,8 @@ struct dpu_crtc_state {
 
 	bool bw_control;
 	bool bw_split_vote;
-	struct drm_rect lm_bounds[CRTC_DUAL_MIXERS];
+	unsigned int output_color_mode;
+	struct drm_rect lm_bounds[MAX_CHANNELS_PER_CRTC];
 
 	uint64_t input_fence_timeout_ns;
 
@@ -218,10 +221,10 @@ struct dpu_crtc_state {
 
 	/* HW Resources reserved for the crtc */
 	u32 num_mixers;
-	struct dpu_crtc_mixer mixers[CRTC_DUAL_MIXERS];
+	struct dpu_crtc_mixer mixers[MAX_CHANNELS_PER_CRTC];
 
 	u32 num_ctls;
-	struct dpu_hw_ctl *hw_ctls[CRTC_DUAL_MIXERS];
+	struct dpu_hw_ctl *hw_ctls[MAX_CHANNELS_PER_CRTC];
 
 	enum dpu_crtc_crc_source crc_source;
 	int crc_frame_skip_count;

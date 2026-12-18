@@ -108,6 +108,7 @@ struct sc8280xp_snd_data {
 	struct snd_soc_jack dp_jack[8];
 	const struct qcom_snd_soc_common *priv;
 	bool jack_setup;
+	bool tb522fu;
 };
 
 static const struct sc8280xp_dai_data *
@@ -159,6 +160,7 @@ static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 	struct qcom_snd_tdm_slot_cfg codec_cfg;
 	bool codec_sysclk_set = data->priv->codec_sysclk_set;
 	bool mi2s_bclk_enable = data->priv->mi2s_bclk_enable;
+	unsigned int codec_fmt = data->priv->codec_dai_fmt;
 	int bclk_freq;
 	int ret;
 	int i;
@@ -180,10 +182,12 @@ static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 	if (ret && ret != -ENOTSUPP)
 		return ret;
 
-	if (data->priv->codec_dai_fmt) {
+	if (data->tb522fu)
+		codec_fmt = SND_SOC_DAIFMT_DSP_B | SND_SOC_DAIFMT_NB_NF |
+			    SND_SOC_DAIFMT_BC_FC;
+	if (codec_fmt) {
 		for_each_rtd_codec_dais(rtd, i, codec_dai) {
-			ret = snd_soc_dai_set_fmt(codec_dai,
-						  data->priv->codec_dai_fmt);
+			ret = snd_soc_dai_set_fmt(codec_dai, codec_fmt);
 			if (ret && ret != -ENOTSUPP)
 				return ret;
 		}
@@ -197,7 +201,7 @@ static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 	if (bclk_freq <= 0)
 		return -EINVAL;
 
-	if (mi2s_bclk_enable) {
+	if (mi2s_bclk_enable || data->tb522fu) {
 		ret = snd_soc_dai_set_sysclk(cpu_dai, LPAIF_MI2S_BCLK, bclk_freq,
 					     SND_SOC_CLOCK_IN);
 		if (ret && ret != -ENOTSUPP) {
@@ -269,6 +273,9 @@ static int sc8280xp_snd_init(struct snd_soc_pcm_runtime *rtd)
 	if (dp_jack)
 		return qcom_snd_dp_jack_setup(rtd, dp_jack, dp_pcm_id);
 
+	if (data->tb522fu)
+		return 0;
+
 	if (!dai_data) {
 		if (data->priv->wcd_jack)
 			return qcom_snd_wcd_jack_setup(rtd, &data->jack,
@@ -292,6 +299,7 @@ static int sc8280xp_snd_init(struct snd_soc_pcm_runtime *rtd)
 static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
+	struct sc8280xp_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_interval *rate = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_RATE);
@@ -300,6 +308,13 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 
 	rate->min = rate->max = 48000;
+	if (data->tb522fu && cpu_dai->id == SECONDARY_TDM_RX_0) {
+		/* Stock ACDB and the six amplifier profiles use eight 32-bit slots. */
+		channels->min = channels->max = 8;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
+		return 0;
+	}
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 	channels->min = 2;
 	channels->max = 2;
@@ -569,6 +584,8 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
 	ret = qcom_snd_parse_of(card);
 	if (ret)
 		return ret;
+	/* ABL rewrites the root compatible; the sound card name is preserved. */
+	data->tb522fu = !strcmp(card->name, "TB522FU");
 
 	card->driver_name = data->priv->driver_name;
 	sc8280xp_add_be_ops(card);

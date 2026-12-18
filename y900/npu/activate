@@ -1,0 +1,12 @@
+#!/usr/bin/bash
+# Dispatch to per-kernel activate.<tag>; every kernel build installs its own
+# pinned activate script and module bundle (npu-<tag>).
+rel=$(uname -r)
+tag=${rel##*-tb522fu-}
+if [[ $rel == *-tb522fu-* && -n $tag &&
+      -f /usr/local/libexec/y900-npu/activate.$tag &&
+      -x /usr/local/libexec/y900-npu/activate.$tag ]]; then
+	exec /usr/local/libexec/y900-npu/activate.$tag "$@"
+fi
+echo "y900-npu: unsupported kernel $rel" >&2
+exit 10

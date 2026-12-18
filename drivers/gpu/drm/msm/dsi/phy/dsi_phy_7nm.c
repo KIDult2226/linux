@@ -4,10 +4,12 @@
  */
 
 #include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
+#include <linux/y900_trace.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/iopoll.h>
+#include <linux/of.h>
 
 #include "dsi_phy.h"
 #include "dsi.xml.h"
@@ -388,6 +390,7 @@ static int dsi_pll_7nm_lock_status(struct dsi_pll_7nm *pll)
 				       ((status & BIT(0)) > 0),
 				       delay_us,
 				       timeout_us);
+	pr_info("Y900PLL id=%d status=%#x rc=%d\n", pll->phy->id, status, rc);
 	if (rc)
 		pr_err("DSI PLL(%d) lock failed, status=0x%08x\n",
 		       pll->phy->id, status);
@@ -414,6 +417,8 @@ static void dsi_pll_disable_pll_bias(struct dsi_pll_7nm *pll)
 
 	data = readl(pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
 	data &= ~DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
+	if (of_machine_is_compatible("lenovo,y900"))
+		data &= ~DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B;
 	writel(0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
 	writel(data, pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
@@ -434,6 +439,8 @@ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll)
 
 	data = readl(pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
 	data |= DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
+	if (of_machine_is_compatible("lenovo,y900"))
+		data |= DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B;
 	writel(data, pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
 
 	writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
@@ -510,6 +517,7 @@ static int dsi_pll_7nm_vco_prepare(struct clk_hw *hw)
 	wmb();
 
 	/* Check for PLL lock */
+	y900_pr("Y900PHY7 vco_prepare rate=%lu\n", pll_7nm->vco_current_rate);
 	rc = dsi_pll_7nm_lock_status(pll_7nm);
 	if (rc) {
 		pr_err("PLL(%d) lock failed\n", pll_7nm->phy->id);
@@ -688,6 +696,54 @@ static int dsi_7nm_pll_restore_state(struct msm_dsi_phy *phy)
 	return 0;
 }
 
+/* Read-only first-start diagnostic for the SM8750 configuration. */
+static void dsi_7nm_log_state(struct msm_dsi_phy *phy)
+{
+	struct dsi_pll_7nm *pll = phy->pll_data;
+	void __iomem *base = phy->base;
+	void __iomem *pll_base = phy->pll_base;
+	struct device *dev = &phy->pdev->dev;
+	bool pll_on = READ_ONCE(phy->pll_on);
+
+	if (!pll || !base || phy->base_size < REG_DSI_7nm_PHY_CMN_CTRL_5 + 4 ||
+	    (pll_on && (!pll_base ||
+			phy->pll_size < REG_DSI_7nm_PHY_PLL_COMMON_STATUS_ONE + 4))) {
+		dev_info(dev, "DISPLAY_PHY unavailable id=%d\n", phy->id);
+		return;
+	}
+
+	dev_info(dev, "DISPLAY_PHY state id=%d usecase=%d cphy=%u on=%u bias=%d saved=%u rate=%llu\n",
+		 phy->id, phy->usecase, phy->cphy_mode, pll_on,
+		 READ_ONCE(pll->pll_enable_cnt), phy->state_saved,
+		 (unsigned long long)READ_ONCE(pll->vco_current_rate));
+	dev_info(dev, "DISPLAY_PHY clock id=%d cfg0=%#x cfg1=%#x rbuf=%#x pll_ctrl=%#x\n",
+		 phy->id, readl(base + REG_DSI_7nm_PHY_CMN_CLK_CFG0),
+		 readl(base + REG_DSI_7nm_PHY_CMN_CLK_CFG1),
+		 readl(base + REG_DSI_7nm_PHY_CMN_RBUF_CTRL),
+		 readl(base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL));
+	dev_info(dev, "DISPLAY_PHY control id=%d ctrl0=%#x ctrl2=%#x ctrl3=%#x ctrl5=%#x\n",
+		 phy->id, readl(base + REG_DSI_7nm_PHY_CMN_CTRL_0),
+		 readl(base + REG_DSI_7nm_PHY_CMN_CTRL_2),
+		 readl(base + REG_DSI_7nm_PHY_CMN_CTRL_3),
+		 readl(base + REG_DSI_7nm_PHY_CMN_CTRL_5));
+
+	/* Match the existing snapshot rule: never read a switched-off PLL. */
+	if (!pll_on) {
+		dev_info(dev, "DISPLAY_PHY pll_off id=%d\n", phy->id);
+		return;
+	}
+
+	dev_info(dev, "DISPLAY_PHY pll id=%d mux=%#x outdiv=%#x status=%#x\n",
+		 phy->id, readl(pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES),
+		 readl(pll_base + REG_DSI_7nm_PHY_PLL_PLL_OUTDIV_RATE),
+		 readl(pll_base + REG_DSI_7nm_PHY_PLL_COMMON_STATUS_ONE));
+	dev_info(dev, "DISPLAY_PHY divider id=%d dec=%#x frac_lo=%#x frac_mid=%#x frac_hi=%#x\n",
+		 phy->id, readl(pll_base + REG_DSI_7nm_PHY_PLL_DECIMAL_DIV_START_1),
+		 readl(pll_base + REG_DSI_7nm_PHY_PLL_FRAC_DIV_START_LOW_1),
+		 readl(pll_base + REG_DSI_7nm_PHY_PLL_FRAC_DIV_START_MID_1),
+		 readl(pll_base + REG_DSI_7nm_PHY_PLL_FRAC_DIV_START_HIGH_1));
+}
+
 static int dsi_7nm_set_usecase(struct msm_dsi_phy *phy)
 {
 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(phy->vco_hw);
@@ -706,7 +762,13 @@ static int dsi_7nm_set_usecase(struct msm_dsi_phy *phy)
 			writel(0x07, base + REG_DSI_7nm_PHY_CMN_CTRL_5);
 		break;
 	case MSM_DSI_PHY_SLAVE:
-		data = 0x1; /* external PLL */
+		if (phy->cphy_mode) {
+			/* Vendor uses the master PLL through the external path. */
+			writel(0x00, base + REG_DSI_7nm_PHY_CMN_CTRL_5);
+			data = 0x1; /* external PLL */
+		} else {
+			data = 0x1; /* external PLL */
+		}
 		break;
 	default:
 		return -EINVAL;
@@ -816,8 +878,8 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
 	if (pll_7nm->phy->cphy_mode) {
 		dsi_pll_cmn_clk_cfg1_update(pll_7nm,
 					    DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK,
-					    DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL(3));
-		phy_pll_out_dsi_parent = pll_post_out_div;
+					    DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL(0));
+		phy_pll_out_dsi_parent = pll_bit;
 	} else {
 		snprintf(clk_name, sizeof(clk_name), "dsi%d_pclk_mux", pll_7nm->phy->id);
 
@@ -957,6 +1019,91 @@ static void dsi_phy_hw_v4_0_lane_settings(struct msm_dsi_phy *phy)
 	}
 }
 
+static void y900_cphy_lane_override(struct msm_dsi_phy *phy)
+{
+	void __iomem *lane_base = phy->lane_base;
+	int i;
+
+	if (!phy->cphy_mode || !of_machine_is_compatible("lenovo,y900"))
+		return;
+
+	/*
+	 * The stock PHY node uses qcom,platform-lane-config =
+	 * <0x0a0a 0x0a0a 0x0a0a 0x0a0a 0x8a8a>.  In the v7.2 CPHY
+	 * encoding each lane contributes four bytes: CFG0, CFG1, CFG2,
+	 * CFG3.  The generic 7nm path does not consume this property and
+	 * programs the fields in a different layout.
+	 */
+	for (i = 0; i < 5; i++) {
+		writel(i == 4 ? 0x8a : 0x0a,
+		       lane_base + REG_DSI_7nm_PHY_LN_CFG0(i));
+		writel(i == 4 ? 0x8a : 0x0a,
+		       lane_base + REG_DSI_7nm_PHY_LN_CFG1(i));
+		writel(0x00, lane_base + REG_DSI_7nm_PHY_LN_CFG2(i));
+	}
+}
+
+static void y900_cphy_timing_override(void __iomem *base)
+{
+	/*
+	 * The stock DT's qcom,mdss-dsi-panel-phy-timings for the
+	 * nt36536e panel is [00 00 00 00 27 2b 0a 19 0a 02 04 00 00 00].
+	 * The generic CPHY calculator produces 00 01 01 02 27 2c 0a 1a 0b
+	 * 02 04 00 03 2e, which is not the panel's vendor timing set.
+	 */
+	static const u32 timings[] = {
+		0x00, 0x00, 0x00, 0x00, 0x27, 0x2b, 0x0a, 0x19,
+		0x0a, 0x02, 0x04, 0x00, 0x00, 0x00,
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(timings); i++)
+		writel(timings[i],
+		       base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_0 + i * 4);
+}
+
+static u32 dsi_7nm_cphy_dsiclk_sel(u32 bpp, u32 lanes)
+{
+	if (bpp == 24 || (bpp == 16 && lanes == 2) ||
+	    (bpp == 30 && lanes == 1))
+		return 3;
+	if (bpp == 3 && lanes >= 2)
+		return 2;
+	return 0;
+}
+
+static u32 dsi_7nm_cphy_pclk_div(u32 bpp, u32 lanes, u32 dsiclk_sel)
+{
+	u32 m_val, n_val, num, den;
+
+	if (!bpp || !lanes)
+		return 0;
+
+	if (bpp == 30 && lanes > 1) {
+		m_val = 16;
+		n_val = 35;
+	} else if (bpp == 30) {
+		m_val = 4;
+		n_val = 15;
+	} else if (bpp == 24 && lanes == 2) {
+		m_val = 2;
+		n_val = 3;
+	} else {
+		return 1;
+	}
+
+	num = m_val * bpp;
+	den = n_val * lanes;
+	if (dsiclk_sel == 3) {
+		den *= 8;
+	} else {
+		num *= 7;
+		den *= 16;
+	}
+
+	return DIV_ROUND_CLOSEST(num, den);
+}
+
 static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 			      struct msm_dsi_phy_clk_request *clk_req)
 {
@@ -976,6 +1123,8 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	u32 data;
 
 	DBG("");
+
+	y900_pr("Y900PHY7 enable id=%d cphy=%d\n", phy->id, phy->cphy_mode);
 
 	if (phy->cphy_mode)
 		ret = msm_dsi_cphy_timing_calc_v4(timing, clk_req);
@@ -998,6 +1147,7 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		udelay(500);
 	}
 
+	y900_pr("Y900PHY7 phy_enable enter bitclk=%llu\n", (unsigned long long)clk_req->bitclk_rate);
 	/* wait for REFGEN READY */
 	ret = readl_poll_timeout_atomic(base + REG_DSI_7nm_PHY_CMN_PHY_STATUS,
 					status, (status & BIT(0)),
@@ -1029,9 +1179,8 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 
 	if ((phy->cfg->quirks & DSI_PHY_7NM_QUIRK_V7_2)) {
 		if (phy->cphy_mode) {
-			/* TODO: different for second phy */
-			vreg_ctrl_0 = 0x57;
-			vreg_ctrl_1 = 0x41;
+			vreg_ctrl_0 = phy->id ? 0x44 : 0x57;
+			vreg_ctrl_1 = phy->id ? 0x42 : 0x41;
 			glbl_rescode_top_ctrl = 0x3d;
 			glbl_rescode_bot_ctrl = 0x38;
 		} else {
@@ -1096,10 +1245,21 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	data = DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
 	       DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
 	writel(data, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+	/*
+	 * Program the PLL output muxes here as well.  The pll_enable_cnt
+	 * pre-seed above makes dsi_pll_enable_pll_bias() take its early-return
+	 * path, so on the first (bonded) bring-up PLL_SYSTEM_MUXES would
+	 * otherwise never be written and the panel would stay dark.  The bias
+	 * function keeps its own write for the warm re-enable path
+	 * (pll_enable_cnt == 0).
+	 */
+	writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
 
 	/* Assert PLL core reset */
 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL);
+	/* The core is stopped now, so the cached "pll_on" state is stale. */
+	phy->pll_on = false;
 
 	/* turn off resync FIFO */
 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_RBUF_CTRL);
@@ -1152,6 +1312,29 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		return ret;
 	}
 
+	/*
+	 * msm_dsi_host_reset_phy() clears CMN_CLK_CFG1, including the CPHY
+	 * DSICLK mux selected during clock registration.  The master PLL
+	 * restores its cached CLK_CFG1 state in msm_dsi_phy_enable(), but the
+	 * slave PLL is explicitly excluded from that restore.  Program the
+	 * vendor CPHY divider and mux for both PHYs after the reset.
+	 */
+	if (phy->cphy_mode) {
+		u32 dsiclk_sel = dsi_7nm_cphy_dsiclk_sel(clk_req->bpp,
+							 clk_req->lanes);
+		u32 pclk_div = dsi_7nm_cphy_pclk_div(clk_req->bpp,
+						     clk_req->lanes, dsiclk_sel);
+		u32 cfg0;
+
+		if (!pclk_div)
+			pclk_div = 1;
+		dsi_pll_cmn_clk_cfg1_update(pll,
+			DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK,
+			DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL(dsiclk_sel));
+		cfg0 = (pclk_div << 4) | 0x01;
+		dsi_pll_cmn_clk_cfg0_write(pll, cfg0);
+	}
+
 	/* DSI PHY timings */
 	if (phy->cphy_mode) {
 		writel(0x00, base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_0);
@@ -1165,6 +1348,9 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		writel(0x02, base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_9);
 		writel(0x04, base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_10);
 		writel(0x00, base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_11);
+
+		y900_pr("Y900PHY7 timing override id=%d\n", phy->id);
+		y900_cphy_timing_override(base);
 	} else {
 		writel(0x00, base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_0);
 		writel(timing->clk_zero, base + REG_DSI_7nm_PHY_CMN_TIMING_CTRL_1);
@@ -1186,6 +1372,16 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 
 	/* DSI lane settings */
 	dsi_phy_hw_v4_0_lane_settings(phy);
+	y900_cphy_lane_override(phy);
+
+	/*
+	 * Leave the PLL stopped until the clock framework prepares it.  The
+	 * caller restores the saved PLL configuration after this function,
+	 * and bonded links must finish configuring both PHYs first.  Starting
+	 * it here also starts the unused slave PLL outside CCF's ownership.
+	 * Host shutdown parks the link clocks on XO before powering down the
+	 * PHY, so the next link-clock prepare starts the shared master PLL.
+	 */
 
 	DBG("DSI%d PHY enabled", phy->id);
 
@@ -1530,6 +1726,7 @@ const struct msm_dsi_phy_cfg dsi_phy_3nm_8750_cfgs = {
 		.save_pll_state = dsi_7nm_pll_save_state,
 		.restore_pll_state = dsi_7nm_pll_restore_state,
 		.set_continuous_clock = dsi_7nm_set_continuous_clock,
+		.log_state = dsi_7nm_log_state,
 	},
 	.min_pll_rate = 600000000UL,
 #ifdef CONFIG_64BIT

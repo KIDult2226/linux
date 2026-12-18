@@ -12,6 +12,8 @@ menuconfig INPUT_TOUCHSCREEN
 
 if INPUT_TOUCHSCREEN
 
+source "drivers/input/touchscreen/nt36536/Kconfig"
+
 config TOUCHSCREEN_88PM860X
 	tristate "Marvell 88PM860x touchscreen"
 	depends on MFD_88PM860X
@@ -1413,5 +1415,16 @@ config TOUCHSCREEN_HIMAX_HX83112B
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called himax_hx83112b.
+
+config TOUCHSCREEN_NOVATEK_NT36XXX
+	tristate "Novatek NT36xxx SPI touchscreen (Lenovo Y900 / NT36536E)"
+	depends on SPI
+	depends on GPIOLIB
+	help
+	  Say Y here to enable the Novatek NT36xxx SPI touchscreen
+	  controller, as found behind the BOE NT36536E-38 panel of the
+	  Lenovo Y900 (TB522FU).  The vendor driver was published as
+	  GPL-2.0 source by Lenovo (android_kernel_lenovo_sm8750-modules,
+	  qcom/opensource/touch-drivers) and is ported here to mainline.
 
 endif

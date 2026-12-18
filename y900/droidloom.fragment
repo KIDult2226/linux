@@ -1,0 +1,84 @@
+# droidloom 0.1.0-66 (upstream fbf986d, package release 66) kernel prerequisites
+# for TB522FU on top of the installed-ci0 board configuration (Linux 7.3).
+#
+# Binder is bool-only in upstream/drivers/android/Kconfig; module build proven
+# impossible here: 13 unexported symbols (security_binder_*, task_work_add,
+# can_nice, file_close_fd, list_lru_del, lock_vma_under_rcu, zap_vma_range,
+# __wake_up_pollfree, init_ipc_ns, put_ipc_ns).
+CONFIG_RUST=y
+CONFIG_ANDROID_BINDER_IPC_RUST=y
+CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
+
+# Android 17 images + droidloom derivations: EROFS, lz4hc, security/POSIX-ACL xattrs.
+CONFIG_EROFS_FS=y
+CONFIG_EROFS_FS_XATTR=y
+CONFIG_EROFS_FS_SECURITY=y
+CONFIG_EROFS_FS_POSIX_ACL=y
+CONFIG_EROFS_FS_ZIP=y
+# CONFIG_EROFS_FS_ZIP_LZMA is not set
+CONFIG_EROFS_FS_ZIP_ZSTD=y
+CONFIG_EROFS_FS_ZIP_DEFLATE=y
+
+# droidloom cell networking: private veth + one nft transaction
+# (table inet filter: input/forward; table ip nat: postrouting masquerade).
+# Must be in the kernel: NF_TABLES adds struct netns_nftables to struct net and
+# NF_NAT changes struct nf_conn / nf_conntrack_expect / nf_ct_ext_id, so
+# out-of-tree modules against this kernel build would be ABI-corrupt.
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
+CONFIG_NFT_CT=m
+CONFIG_NF_NAT=m
+CONFIG_NFT_NAT=m
+CONFIG_NFT_MASQ=m
+CONFIG_NFT_REJECT=m
+CONFIG_NFT_REJECT_INET=m
+CONFIG_VETH=m
+
+# Android netd requires RTM_NEWRULE in both families even with host nftables.
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_IPV6_MULTIPLE_TABLES=y
+CONFIG_IPV6_SUBTREES=y
+CONFIG_FIB_RULES=y
+CONFIG_INET_UDP_DIAG=y
+CONFIG_INET_DIAG_DESTROY=y
+CONFIG_NET_CLS_BPF=m
+CONFIG_NET_ACT_BPF=m
+
+# Guest memory, namespaces, graphics, storage and media.
+CONFIG_DMABUF_HEAPS_SYSTEM=y
+CONFIG_DMA_SHARED_BUFFER=y
+CONFIG_SYNC_FILE=y
+CONFIG_PSI=y
+CONFIG_EXT4_FS=y
+CONFIG_TMPFS=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_FUSE_FS=m
+CONFIG_USER_NS=y
+CONFIG_PID_NS=y
+CONFIG_NET_NS=y
+CONFIG_IPC_NS=y
+CONFIG_UTS_NS=y
+CONFIG_CGROUPS=y
+CONFIG_MEMCG=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_CPUSETS=y
+CONFIG_BLK_CGROUP=y
+CONFIG_SECCOMP_FILTER=y
+CONFIG_BPF_SYSCALL=y
+CONFIG_CGROUP_BPF=y
+
+# Board-specific: built-in root bootstrap, microSD, input and bounded s2idle.
+CONFIG_INITRAMFS_FORCE=y
+CONFIG_OF_OVERLAY=y
+CONFIG_INPUT_UINPUT=m
+CONFIG_EXFAT_FS=m
+CONFIG_NLS_UTF8=m
+CONFIG_PM_QOS_CPU_SYSTEM_WAKEUP=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_PROC_CHILDREN=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y

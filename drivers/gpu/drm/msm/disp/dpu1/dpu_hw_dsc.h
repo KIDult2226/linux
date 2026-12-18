@@ -80,4 +80,6 @@ static inline struct dpu_hw_dsc *to_dpu_hw_dsc(struct dpu_hw_blk *hw)
 	return container_of(hw, struct dpu_hw_dsc, base);
 }
 
+void dpu_hw_dsc_1_2_log_state(struct dpu_hw_dsc *dsc, const char *stage);
+
 #endif /* _DPU_HW_DSC_H */

@@ -5,6 +5,9 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include "dpu_encoder_phys.h"
 #include "dpu_hw_interrupts.h"
+#if IS_ENABLED(CONFIG_DRM_MSM_DSI)
+#include "dsi.h"
+#endif
 #include "dpu_hw_merge3d.h"
 #include "dpu_core_irq.h"
 #include "dpu_formats.h"
@@ -14,6 +17,7 @@
 
 #include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_managed.h>
+#include <linux/y900_trace.h>
 
 #define DPU_DEBUG_VIDENC(e, fmt, ...) DPU_DEBUG("enc%d intf%d " fmt, \
 		(e) && (e)->parent ? \
@@ -139,6 +143,17 @@ static void drm_mode_to_intf_timing_params(
 		timing->xres = timing->width;
 		timing->dce_bytes_per_line = msm_dsc_get_bytes_per_line(dsc);
 	}
+
+	y900_pr("Y900TIM w=%u xres=%u hbp=%u hfp=%u hsw=%u h=%u vbp=%u vfp=%u vsw=%u wide=%d comp=%d dce=%u htotal=%u vtotal=%u\n",
+		timing->width, timing->xres, timing->h_back_porch,
+		timing->h_front_porch, timing->hsync_pulse_width, timing->height,
+		timing->v_back_porch, timing->v_front_porch,
+		timing->vsync_pulse_width, timing->wide_bus_en,
+		timing->compression_en, timing->dce_bytes_per_line,
+		timing->xres + timing->h_back_porch + timing->h_front_porch +
+			timing->hsync_pulse_width,
+		timing->yres + timing->v_back_porch + timing->v_front_porch +
+			timing->vsync_pulse_width);
 }
 
 static u32 get_horizontal_total(const struct dpu_hw_intf_timing_params *timing)
@@ -265,6 +280,11 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	struct dpu_hw_intf_cfg intf_cfg = { 0 };
 
 	drm_mode_init(&mode, &phys_enc->cached_mode);
+	y900_pr("Y900SETUP intf_idx=%d intf=%px merge=%d mode=%d\n",
+	       phys_enc->hw_intf ? phys_enc->hw_intf->idx : -1,
+	       phys_enc->hw_intf,
+	       dpu_encoder_is_dsc_merge(phys_enc->parent),
+	       phys_enc->intf_mode);
 
 	if (!phys_enc->hw_ctl->ops.setup_intf_cfg) {
 		DPU_ERROR("invalid encoder %d\n", phys_enc != NULL);
@@ -340,6 +360,12 @@ static void dpu_encoder_phys_vid_vblank_irq(void *arg)
 	u32 flush_register = 0;
 
 	hw_ctl = phys_enc->hw_ctl;
+
+	{
+		static atomic_t vb_n = ATOMIC_INIT(0);
+		if (atomic_inc_return(&vb_n) < 40)
+			y900_pr("Y900VB t=%lld\n", ktime_get_ns());
+	}
 
 	DPU_ATRACE_BEGIN("vblank_irq");
 
@@ -602,6 +628,10 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 	}
 
 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+	/* Disconnect the slave's master-timing mux before pipeline teardown. */
+	if (phys_enc->split_role == ENC_ROLE_SLAVE &&
+	    phys_enc->hw_intf->ops.enable_dpu_sync_ctrl)
+		phys_enc->hw_intf->ops.enable_dpu_sync_ctrl(phys_enc->hw_intf, false);
 	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
 	if (dpu_encoder_phys_vid_is_master(phys_enc))
 		dpu_encoder_phys_inc_pending(phys_enc);
@@ -649,6 +679,13 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 	phys_enc->enable_state = DPU_ENC_DISABLED;
 }
 
+void dpu_encoder_phys_vid_start_video_engines(void)
+{
+#if IS_ENABLED(CONFIG_DRM_MSM_DSI)
+	msm_dsi_manager_video_engine_enable();
+#endif
+}
+
 static void dpu_encoder_phys_vid_handle_post_kickoff(
 		struct dpu_encoder_phys *phys_enc)
 {
@@ -662,7 +699,18 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
 		trace_dpu_enc_phys_vid_post_kickoff(DRMID(phys_enc->parent),
 				    phys_enc->hw_intf->idx - INTF_0);
 		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
-		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
+		/*
+		 * In a split-DSI panel the slave INTF must not run its own DPU
+		 * timing engine; vendor selects the master DPU timing through
+		 * INTF_DPU_SYNC_CTRL.  Running both independently leaves a
+		 * one-line phase error at the center seam.
+		 */
+		if (phys_enc->split_role == ENC_ROLE_SLAVE &&
+		    phys_enc->hw_intf->ops.enable_dpu_sync_ctrl)
+			phys_enc->hw_intf->ops.enable_dpu_sync_ctrl(
+				phys_enc->hw_intf, true);
+		else
+			phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
 		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 		phys_enc->enable_state = DPU_ENC_ENABLED;
 	}

@@ -425,6 +425,17 @@ static const struct dpu_dspp_sub_blks sdm845_dspp_sblk = {
 		.len = 0x40, .version = 0x10008},
 };
 
+static const struct dpu_dspp_sub_blks sm8750_regdma_dspp_sblk = {
+	.pcc = {.name = "pcc", .base = 0x1700,
+		.len = 0x90, .version = 0x60000},
+	.gc = {.name = "gc", .base = 0x17c0,
+		.len = 0x40, .version = 0x20000},
+	.igc = {.name = "igc", .base = 0x1260,
+		.len = 0x8, .version = 0x50000},
+	.gamut = {.name = "gamut", .base = 0x1000,
+		.len = 0x10, .version = 0x40003},
+};
+
 static const struct dpu_dspp_sub_blks sm8750_dspp_sblk = {
 	.pcc = {.name = "pcc", .base = 0x1700,
 		.len = 0x90, .version = 0x60000},
@@ -643,6 +654,23 @@ static const struct dpu_vbif_cfg sm8550_vbif = {
 static const struct dpu_vbif_cfg sm8650_vbif = {
 	.len = 0x1074,
 	.features = BIT(DPU_VBIF_QOS_REMAP),
+	.xin_halt_timeout = 0x4000,
+	.qos_rp_remap_size = 0x40,
+	.qos_rt_tbl = {
+		.npriority_lvl = ARRAY_SIZE(sm8650_rt_pri_lvl),
+		.priority_lvl = sm8650_rt_pri_lvl,
+		},
+	.qos_nrt_tbl = {
+		.npriority_lvl = ARRAY_SIZE(sdm845_nrt_pri_lvl),
+		.priority_lvl = sdm845_nrt_pri_lvl,
+		},
+	.memtype_count = 16,
+	.memtype = {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
+};
+
+static const struct dpu_vbif_cfg sm8750_vbif = {
+	.len = 0x1074,
+	.features = BIT(DPU_VBIF_QOS_REMAP) | BIT(DPU_VBIF_AXI_HALT),
 	.xin_halt_timeout = 0x4000,
 	.qos_rp_remap_size = 0x40,
 	.qos_rt_tbl = {

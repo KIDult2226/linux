@@ -1,0 +1,1 @@
+obj-m := tb522fu-cdsp-enable.o

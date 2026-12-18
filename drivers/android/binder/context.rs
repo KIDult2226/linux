@@ -163,10 +163,12 @@ impl Context {
     }
 
     pub(crate) fn get_procs_with_pid(&self, pid: i32) -> Result<KVVec<Arc<Process>>> {
+        let current = kernel::current!();
+        let pidns = current.active_pid_ns();
         let lock = self.manager.lock();
         let mut matching_procs = KVVec::new();
         for proc in lock.all_procs.iter() {
-            if proc.task.pid() == pid {
+            if proc.task.tgid_nr_ns(pidns) == pid {
                 matching_procs.push(Arc::clone(proc), GFP_KERNEL)?;
             }
         }

@@ -87,12 +87,13 @@ properties:
        - mdp_core: MDP Core clock.
        - mnoc: MNOC clock
        - pixel: Display pixel clock.
+       - xo: Live crystal source for parking link RCGs before PLL shutdown.
     minItems: 3
-    maxItems: 12
+    maxItems: 13
 
   clock-names:
     minItems: 3
-    maxItems: 12
+    maxItems: 13
 
   phys:
     maxItems: 1
@@ -392,8 +393,9 @@ allOf:
       properties:
         clocks:
           minItems: 12
-          maxItems: 12
+          maxItems: 13
         clock-names:
+          minItems: 12
           items:
             - const: byte
             - const: byte_intf
@@ -407,6 +409,8 @@ allOf:
             - const: osc
             - const: byte_src
             - const: pixel_src
+            - const: xo
+              description: Live crystal source for parking RCGs before PLL shutdown.
 
   - if:
       properties:

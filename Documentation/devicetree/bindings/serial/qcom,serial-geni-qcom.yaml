@@ -12,6 +12,7 @@ maintainers:
 
 allOf:
   - $ref: /schemas/serial/serial.yaml#
+  - $ref: /schemas/serial/rs485.yaml#
   - $ref: /schemas/soc/qcom/qcom,se-common-props.yaml#
 
 properties:
@@ -55,6 +56,10 @@ properties:
     maxItems: 1
 
   reg:
+    maxItems: 1
+
+  rts-gpios:
+    description: Optional non-sleeping GPIO for RS485 direction control.
     maxItems: 1
 
 required:

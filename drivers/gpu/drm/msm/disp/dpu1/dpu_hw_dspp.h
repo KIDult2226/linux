@@ -6,6 +6,9 @@
 #define _DPU_HW_DSPP_H
 
 struct dpu_hw_dspp;
+struct dpu_hw_ctl;
+struct dpu_lutdma;
+struct drm_color_lut;
 
 /**
  * struct dpu_hw_pcc_coeff - PCC coefficient structure for each color
@@ -34,22 +37,28 @@ struct dpu_hw_pcc_cfg {
 };
 
 #define DPU_GAMMA_LUT_SIZE 1024
+#define DPU_GCV2_GAMMA_LUT_SIZE 65536
 #define PGC_TBL_LEN 512
+#define PGC_TBL_LEN_EXTENDED 128
 #define PGC_8B_ROUND BIT(0)
+#define PGC_HIGH_PRECISION BIT(1)
 
 /**
  * struct dpu_hw_gc_lut - gc lut feature structure
  * @flags: flags for the feature values can be:
  *         - PGC_8B_ROUND
+ *         - PGC_HIGH_PRECISION
  * @c0: color0 component lut
  * @c1: color1 component lut
  * @c2: color2 component lut
+ * @extended: dark-range samples for each channel, packed like the main LUT
  */
 struct dpu_hw_gc_lut {
 	__u64 flags;
 	__u32 c0[PGC_TBL_LEN];
 	__u32 c1[PGC_TBL_LEN];
 	__u32 c2[PGC_TBL_LEN];
+	__u32 extended[3][PGC_TBL_LEN_EXTENDED];
 };
 
 /**
@@ -70,7 +79,13 @@ struct dpu_hw_dspp_ops {
 	 * @ctx: Pointer to dspp context
 	 * @gc_lut: Pointer to lut content
 	 */
-	void (*setup_gc)(struct dpu_hw_dspp *ctx, struct dpu_hw_gc_lut *gc_lut);
+	int (*setup_gc)(struct dpu_hw_dspp *ctx, struct dpu_hw_gc_lut *gc_lut,
+			struct dpu_hw_ctl *ctl, u32 dspp_mask);
+
+	/* Complete GC/IGC state in one shared REGDMA submission. */
+	int (*setup_color)(struct dpu_hw_dspp *ctx, struct dpu_hw_gc_lut *gc_lut,
+			   const struct drm_color_lut *igc_lut,
+			   struct dpu_hw_ctl *ctl, u32 dspp_mask);
 
 };
 
@@ -92,6 +107,7 @@ struct dpu_hw_dspp {
 
 	/* Ops */
 	struct dpu_hw_dspp_ops ops;
+	struct dpu_lutdma *lutdma;
 };
 
 /**
@@ -108,5 +124,6 @@ struct dpu_hw_dspp *dpu_hw_dspp_init(struct drm_device *dev,
 				     const struct dpu_dspp_cfg *cfg,
 				     void __iomem *addr);
 
-#endif /*_DPU_HW_DSPP_H */
+void dpu_hw_dspp_bind_regdma(struct dpu_hw_dspp *ctx, struct dpu_lutdma *dma);
 
+#endif /*_DPU_HW_DSPP_H */

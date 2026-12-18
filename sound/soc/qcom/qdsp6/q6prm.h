@@ -55,6 +55,29 @@
 /* Clock ID for QUINARY MI2S OSR CLK  */
 #define Q6PRM_LPASS_CLK_ID_QUI_MI2S_OSR                         0x116
 
+/* Clock ID for Primary TDM IBIT */
+#define Q6PRM_LPASS_CLK_ID_PRI_TDM_IBIT			0x200
+/* Clock ID for Primary TDM EBIT */
+#define Q6PRM_LPASS_CLK_ID_PRI_TDM_EBIT			0x201
+/* Clock ID for Secondary TDM IBIT */
+#define Q6PRM_LPASS_CLK_ID_SEC_TDM_IBIT			0x202
+/* Clock ID for Secondary TDM EBIT */
+#define Q6PRM_LPASS_CLK_ID_SEC_TDM_EBIT			0x203
+/* Clock ID for Tertiary TDM IBIT */
+#define Q6PRM_LPASS_CLK_ID_TER_TDM_IBIT			0x204
+/* Clock ID for Tertiary TDM EBIT */
+#define Q6PRM_LPASS_CLK_ID_TER_TDM_EBIT			0x205
+/* Clock ID for Quaternary TDM IBIT */
+#define Q6PRM_LPASS_CLK_ID_QUAD_TDM_IBIT		0x206
+/* Clock ID for Quaternary TDM EBIT */
+#define Q6PRM_LPASS_CLK_ID_QUAD_TDM_EBIT		0x207
+/* Clock ID for Quinary TDM IBIT */
+#define Q6PRM_LPASS_CLK_ID_QUIN_TDM_IBIT		0x208
+/* Clock ID for Quinary TDM EBIT */
+#define Q6PRM_LPASS_CLK_ID_QUIN_TDM_EBIT		0x209
+/* Clock ID for Quinary TDM OSR */
+#define Q6PRM_LPASS_CLK_ID_QUIN_TDM_OSR			0x20A
+
 /* Clock ID for MCLK1 */
 #define Q6PRM_LPASS_CLK_ID_MCLK_1                                 0x300
 /* Clock ID for MCLK2 */

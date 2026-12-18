@@ -352,10 +352,21 @@ void a6xx_preempt_fini(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
-	int i;
+	unsigned int i;
 
-	for (i = 0; i < gpu->nr_rings; i++)
+	if (a6xx_gpu->preempt_timer_initialized) {
+		timer_shutdown_sync(&a6xx_gpu->preempt_timer);
+		a6xx_gpu->preempt_timer_initialized = false;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(a6xx_gpu->preempt_bo); i++) {
 		msm_gem_kernel_put(a6xx_gpu->preempt_bo[i], gpu->vm);
+		a6xx_gpu->preempt_bo[i] = NULL;
+		msm_gem_kernel_put(a6xx_gpu->preempt_smmu_bo[i], gpu->vm);
+		a6xx_gpu->preempt_smmu_bo[i] = NULL;
+	}
+	msm_gem_kernel_put(a6xx_gpu->preempt_postamble_bo, gpu->vm);
+	a6xx_gpu->preempt_postamble_bo = NULL;
 }
 
 void a6xx_preempt_init(struct msm_gpu *gpu)
@@ -390,6 +401,7 @@ void a6xx_preempt_init(struct msm_gpu *gpu)
 	preempt_prepare_postamble(a6xx_gpu);
 
 	timer_setup(&a6xx_gpu->preempt_timer, a6xx_preempt_timer, 0);
+	a6xx_gpu->preempt_timer_initialized = true;
 
 	return;
 fail:

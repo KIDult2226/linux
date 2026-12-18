@@ -4,6 +4,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/y900_trace.h>
 
 #include <drm/drm_managed.h>
 
@@ -62,6 +63,25 @@
 #define CTL_INVALID_BIT                 0xffff
 #define CTL_DEFAULT_GROUP_ID		0xf
 
+/* Bounded SM8750 first-kickoff diagnostic; caller owns active clocks. */
+void dpu_hw_ctl_log_state(struct dpu_hw_ctl *ctl, const char *stage)
+{
+	struct dpu_hw_blk_reg_map *hw = &ctl->hw;
+
+	pr_info("DISPLAY_ROUTE ctl stage=%s id=%d top=%#x intf=%#x master=%#x dsc=%#x merge=%#x\n",
+		stage, ctl->idx - CTL_0,
+		DPU_REG_READ(hw, CTL_TOP),
+		DPU_REG_READ(hw, CTL_INTF_ACTIVE),
+		DPU_REG_READ(hw, CTL_INTF_MASTER),
+		DPU_REG_READ(hw, CTL_DSC_ACTIVE),
+		DPU_REG_READ(hw, CTL_MERGE_3D_ACTIVE));
+	pr_info("DISPLAY_ROUTE ctl_flush stage=%s id=%d flush=%#x dsc_flush=%#x intf_flush=%#x\n",
+		stage, ctl->idx - CTL_0,
+		DPU_REG_READ(hw, CTL_FLUSH),
+		DPU_REG_READ(hw, CTL_DSC_FLUSH),
+		DPU_REG_READ(hw, CTL_INTF_FLUSH));
+}
+
 static const u32 fetch_tbl[SSPP_MAX] = {CTL_INVALID_BIT, 16, 17, 18, 19,
 	CTL_INVALID_BIT, CTL_INVALID_BIT, CTL_INVALID_BIT, CTL_INVALID_BIT, 0,
 	1, 2, 3, 4, 5};
@@ -96,6 +116,11 @@ static inline void dpu_hw_ctl_trigger_start(struct dpu_hw_ctl *ctx)
 	trace_dpu_hw_ctl_trigger_start(ctx->pending_flush_mask,
 				       dpu_hw_ctl_get_flush_register(ctx));
 	DPU_REG_WRITE(&ctx->hw, CTL_START, 0x1);
+	udelay(20);
+	y900_pr("Y900START start=%#x sw=%#x flush=%#x\n",
+		DPU_REG_READ(&ctx->hw, CTL_START),
+		DPU_REG_READ(&ctx->hw, CTL_SW_RESET),
+		DPU_REG_READ(&ctx->hw, CTL_FLUSH));
 }
 
 static inline bool dpu_hw_ctl_is_started(struct dpu_hw_ctl *ctx)
@@ -177,6 +202,9 @@ static inline void dpu_hw_ctl_trigger_flush_v1(struct dpu_hw_ctl *ctx)
 		DPU_REG_WRITE(&ctx->hw, CTL_CDM_FLUSH,
 			      ctx->pending_cdm_flush_mask);
 
+	y900_pr("Y900FLUSH mask=%#x intf=%#x dsc=%#x\n",
+		ctx->pending_flush_mask, ctx->pending_intf_flush_mask,
+		ctx->pending_dsc_flush_mask);
 	DPU_REG_WRITE(&ctx->hw, CTL_FLUSH, ctx->pending_flush_mask);
 }
 
@@ -403,6 +431,12 @@ static void dpu_hw_ctl_update_pending_flush_dspp_sub_blocks(
 	case DPU_DSPP_GC:
 		ctx->pending_dspp_flush_mask[dspp - DSPP_0] |= BIT(5);
 		break;
+	case DPU_DSPP_IGC:
+		ctx->pending_dspp_flush_mask[dspp - DSPP_0] |= BIT(2);
+		break;
+	case DPU_DSPP_GAMUT:
+		ctx->pending_dspp_flush_mask[dspp - DSPP_0] |= BIT(3);
+		break;
 	default:
 		return;
 	}
@@ -450,12 +484,25 @@ static int dpu_hw_ctl_wait_reset_status(struct dpu_hw_ctl *ctx)
 	u32 status;
 
 	status = DPU_REG_READ(c, CTL_SW_RESET);
+	y900_pr("Y900CTL wait ctl=%d raw=%#x\n", ctx->idx, status);
 	status &= 0x01;
 	if (!status)
 		return 0;
 
 	pr_debug("hw ctl reset is set for ctl:%d\n", ctx->idx);
 	if (dpu_hw_ctl_poll_reset_status(ctx, DPU_REG_RESET_TIMEOUT_US)) {
+		y900_pr("Y900CTLREG ctl=%d top=%#x start=%#x sw=%#x intf=%#x layer=%#x\n",
+			ctx->idx,
+			DPU_REG_READ(c, CTL_TOP),
+			DPU_REG_READ(c, CTL_START),
+			DPU_REG_READ(c, CTL_SW_RESET),
+			DPU_REG_READ(c, CTL_INTF_ACTIVE),
+			DPU_REG_READ(c, CTL_LAYER_ACTIVE));
+		y900_pr("Y900CTLREG2 dsc=%#x cdm=%#x intfmaster=%#x flush=%#x\n",
+			DPU_REG_READ(c, CTL_DSC_ACTIVE),
+			DPU_REG_READ(c, CTL_CDM_ACTIVE),
+			DPU_REG_READ(c, CTL_INTF_MASTER),
+			DPU_REG_READ(c, CTL_FLUSH));
 		pr_err("hw recovery is not complete for ctl:%d\n", ctx->idx);
 		return -EINVAL;
 	}
@@ -848,6 +895,9 @@ struct dpu_hw_ctl *dpu_hw_ctl_init(struct drm_device *dev,
 	c->ops.is_started = dpu_hw_ctl_is_started;
 	c->ops.trigger_pending = dpu_hw_ctl_trigger_pending;
 	c->ops.reset = dpu_hw_ctl_reset_control;
+
+	y900_pr("Y900CTL init ctl=%d sw_reset=%#x\n", cfg->id,
+		DPU_REG_READ(&c->hw, CTL_SW_RESET));
 	c->ops.wait_reset_status = dpu_hw_ctl_wait_reset_status;
 	if (mdss_ver->core_major_ver < 12) {
 		c->ops.clear_all_blendstages = dpu_hw_ctl_clear_all_blendstages;

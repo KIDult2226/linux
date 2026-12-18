@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/y900_trace.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
@@ -31,6 +32,15 @@
 #include "msm_kms.h"
 #include "msm_gem.h"
 #include "phy/dsi_phy.h"
+
+/* Actual register offsets 0x100 / 0x104 / 0x1cc in the shifted space */
+#define REG_DSI_DMA_SCHEDULE_CTRL	0x0fc
+#define REG_DSI_DMA_SCHEDULE_CTRL2	0x100
+#define REG_DSI_VBIF_CTRL		0x1c8
+/* Actual offsets 0x1e4 / 0x1e8 in the shifted space */
+#define REG_DSI_TIMING_FLUSH		0x1e0
+#define REG_DSI_TIMING_DB_MODE		0x1e4
+#define REG_DSI_MISR_VIDEO_CTRL		0x0a0
 
 #define DSI_RESET_TOGGLE_DELAY_MS 20
 
@@ -127,6 +137,7 @@ struct msm_dsi_host {
 	struct clk *pixel_src_clk;
 	struct clk *dsi_pll_byte_clk;
 	struct clk *dsi_pll_pixel_clk;
+	struct clk *xo_clk;
 
 	unsigned long byte_clk_rate;
 	bool byte_intf_clk_div_2;
@@ -186,6 +197,7 @@ struct msm_dsi_host {
 	bool registered;
 	bool power_on;
 	bool enabled;
+	bool video_engine_started;
 	int irq;
 };
 
@@ -308,6 +320,11 @@ int dsi_clk_init_6g_v2_9(struct msm_dsi_host *msm_host)
 		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
 				     "can't get dsi_pll_pixel clock\n");
 
+	msm_host->xo_clk = devm_clk_get_optional(dev, "xo");
+	if (IS_ERR(msm_host->xo_clk))
+		return dev_err_probe(dev, PTR_ERR(msm_host->xo_clk),
+				     "can't get idle XO clock\n");
+
 	return 0;
 }
 
@@ -406,11 +423,24 @@ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 		return ret;
 	}
 
+	y900_pr("Y900LINK pclk_req=%lu round=%ld byte=%lu parent=%s\n",
+		msm_host->pixel_clk_rate,
+		clk_round_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate),
+		msm_host->byte_clk_rate,
+		clk_get_parent(msm_host->pixel_clk) ?
+			__clk_get_name(clk_get_parent(msm_host->pixel_clk)) : "-");
 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
+	y900_pr("Y900LINK clk_set_rate -> %d\n", ret);
 	if (ret) {
 		pr_err("%s: Failed to set rate pixel clk, %d\n", __func__, ret);
 		return ret;
 	}
+
+	y900_pr("Y900CLKSET id=%d req_pclk=%lu pclk=%lu byte=%lu dsiclk=%lu\n",
+		msm_host->id, msm_host->pixel_clk_rate,
+		clk_get_rate(msm_host->pixel_clk),
+		clk_get_rate(msm_host->byte_clk),
+		clk_get_rate(msm_host->dsi_pll_pixel_clk));
 
 	if (msm_host->byte_intf_clk) {
 		byte_intf_clk_rate = msm_host->byte_clk_rate;
@@ -477,6 +507,14 @@ int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
 		goto byte_intf_clk_err;
 	}
 
+	y900_pr("Y900CLKON id=%d pclk=%lu byte=%lu byte_intf=%lu dsiclk=%lu pll_byte=%lu\n",
+		msm_host->id,
+		clk_get_rate(msm_host->pixel_clk),
+		clk_get_rate(msm_host->byte_clk),
+		msm_host->byte_intf_clk ? clk_get_rate(msm_host->byte_intf_clk) : 0,
+		clk_get_rate(msm_host->dsi_pll_pixel_clk),
+		clk_get_rate(msm_host->dsi_pll_byte_clk));
+
 	return 0;
 
 byte_intf_clk_err:
@@ -515,7 +553,14 @@ int dsi_link_clk_set_rate_v2(struct msm_dsi_host *msm_host)
 		return ret;
 	}
 
+	y900_pr("Y900LINK pclk_req=%lu round=%ld byte=%lu parent=%s\n",
+		msm_host->pixel_clk_rate,
+		clk_round_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate),
+		msm_host->byte_clk_rate,
+		clk_get_parent(msm_host->pixel_clk) ?
+			__clk_get_name(clk_get_parent(msm_host->pixel_clk)) : "-");
 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
+	y900_pr("Y900LINK clk_set_rate -> %d\n", ret);
 	if (ret) {
 		pr_err("%s: Failed to set rate pixel clk, %d\n", __func__, ret);
 		return ret;
@@ -678,6 +723,12 @@ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, is_bonded_dsi);
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
+	y900_pr("Y900CALC bonded=%d clk=%d hd=%d ht=%d vd=%d vt=%d lanes=%d fmt=%d bpp=%d cphy=%d dsc=%d pclk=%lu bclk=%lu\n",
+		is_bonded_dsi, msm_host->mode->clock, msm_host->mode->hdisplay,
+		msm_host->mode->htotal, msm_host->mode->vdisplay, msm_host->mode->vtotal,
+		msm_host->lanes, msm_host->format,
+		mipi_dsi_pixel_format_to_bpp(msm_host->format), msm_host->cphy_mode,
+		msm_host->dsc ? 1 : 0, msm_host->pixel_clk_rate, msm_host->byte_clk_rate);
 
 	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
 				msm_host->byte_clk_rate);
@@ -849,6 +900,8 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 		/* Do not swap RGB colors */
 		data = DSI_VID_CFG1_RGB_SWAP(SWAP_RGB);
 		dsi_write(msm_host, REG_DSI_VID_CFG1, 0);
+		/* Vendor disables timing double buffering for video mode. */
+		dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 0);
 	} else {
 		/* Do not swap RGB colors */
 		data = DSI_CMD_CFG0_RGB_SWAP(SWAP_RGB);
@@ -885,9 +938,12 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 	data |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);
 	data |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);
 	data |= DSI_TRIG_CTRL_STREAM(msm_host->channel);
-	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
-		(cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))
-		data |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;
+	/*
+	 * BLOCK_DMA_WITHIN_FRAME is not used: the command DMA is already
+	 * scheduled into the vertical front porch through
+	 * REG_DSI_DMA_SCHEDULE_CTRL, and asking the hardware to also wait
+	 * for "within frame" leaves the engine stuck in its wait state.
+	 */
 	dsi_write(msm_host, REG_DSI_TRIG_CTRL, data);
 
 	data = DSI_CLKOUT_TIMING_CTRL_T_CLK_POST(phy_shared_timings->clk_post) |
@@ -910,9 +966,18 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 
 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_ERROR, 1);
 
+	/*
+	 * Give the controller's AXI master the highest priority: with the
+	 * reset value (0) the command/plane DMA can be starved behind the
+	 * display fetch and the command engine never completes.
+	 */
+	dsi_write(msm_host, REG_DSI_VBIF_CTRL, 0x7);
+
 	dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
 
 	data = DSI_CTRL_CLK_EN;
+	if (flags & MIPI_DSI_MODE_VIDEO)
+		data |= DSI_CTRL_VID_MODE_EN;
 
 	DBG("lane number=%d", msm_host->lanes);
 	data |= ((DSI_CTRL_LANE0 << msm_host->lanes) - DSI_CTRL_LANE0);
@@ -930,6 +995,11 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 			lane_ctrl | DSI_LANE_CTRL_CLKLN_HS_FORCE_REQUEST);
 	}
 
+	if (flags & MIPI_DSI_MODE_VIDEO) {
+		/* Program video mode while the controller is still disabled. */
+		dsi_write(msm_host, REG_DSI_CTRL, data);
+		wmb();
+	}
 	data |= DSI_CTRL_ENABLE;
 
 	dsi_write(msm_host, REG_DSI_CTRL, data);
@@ -1038,7 +1108,13 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 			return;
 		}
 
-		dsc->pic_width = mode->hdisplay;
+		/*
+		 * In bonded DSI mode each controller owns half of the panel and
+		 * each DSC encoder is programmed for that half.  Keep the PPS and
+		 * DCE picture width per-link, not the global DRM width.
+		 */
+		dsc->pic_width = is_bonded_dsi ? mode->hdisplay / 2 :
+				 mode->hdisplay;
 		dsc->pic_height = mode->vdisplay;
 		DBG("Mode %dx%d\n", dsc->pic_width, dsc->pic_height);
 
@@ -1102,6 +1178,18 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		dsi_write(msm_host, REG_DSI_ACTIVE_VSYNC_VPOS,
 			DSI_ACTIVE_VSYNC_VPOS_START(vs_start) |
 			DSI_ACTIVE_VSYNC_VPOS_END(vs_end));
+
+		/*
+		 * Vendor writes this fixed HS timer and flushes the timing
+		 * registers at the end of every video timing update.
+		 */
+		dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL, 0x3fd08);
+		dsi_write(msm_host, REG_DSI_MISR_VIDEO_CTRL, 0x10100);
+		dsi_write(msm_host, REG_DSI_TIMING_FLUSH, 0x1);
+		dev_info(&msm_host->pdev->dev,
+			 "DISPLAY_LINK timing id=%d bonded=%u wide=%u active=%ux%u total=%ux%u\n",
+			 msm_host->id, is_bonded_dsi, wide_bus_enabled,
+			 hdisplay, mode->vdisplay, h_total, v_total);
 	} else {		/* command mode */
 		if (msm_host->dsc)
 			dsi_update_dsc_timing(msm_host, true);
@@ -1460,10 +1548,17 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 
 	triggered = msm_dsi_manager_cmd_xfer_trigger(
 						msm_host->id, dma_base, len);
+	y900_pr("Y900XTRIG id=%d base=%#llx len=%d trig=%d\n", msm_host->id,
+		(unsigned long long)dma_base, len, triggered);
 	if (triggered) {
 		ret = wait_for_completion_timeout(&msm_host->dma_comp,
 					msecs_to_jiffies(200));
 		DBG("ret=%d", ret);
+		y900_pr("Y900XDONE id=%d ret=%d ctrl=%#x stat=%#x int=%#x clk=%#x\n",
+			msm_host->id, ret, dsi_read(msm_host, REG_DSI_CTRL),
+			dsi_read(msm_host, REG_DSI_STATUS0),
+			dsi_read(msm_host, REG_DSI_INTR_CTRL),
+			dsi_read(msm_host, REG_DSI_CLK_STATUS));
 		if (ret == 0)
 			ret = -ETIMEDOUT;
 		else
@@ -1635,6 +1730,11 @@ static void dsi_fifo_status(struct msm_dsi_host *msm_host)
 
 	/* fifo underflow, overflow */
 	if (status) {
+		{
+			static atomic_t fifo_n = ATOMIC_INIT(0);
+			if (atomic_inc_return(&fifo_n) < 12)
+				y900_pr("Y900FIFO st=%#x\n", status);
+		}
 		dsi_write(msm_host, REG_DSI_FIFO_STATUS, status);
 		msm_host->err_work_state |= DSI_ERR_STATE_FIFO;
 		if (status & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW)
@@ -1910,8 +2010,14 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	drm_dsc_set_const_params(dsc);
 	drm_dsc_set_rc_buf_thresh(dsc);
 
-	/* DPU supports only pre-SCR panels */
-	ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
+	/*
+	 * DSC 1.2 RGB (444) uses the SCR RC table.  The vendor encoder
+	 * additionally derives first_line_bpg_offset from slice_height for
+	 * 1.2; the panel decoder is programmed with the same PPS value.
+	 */
+	ret = drm_dsc_setup_rc_params(dsc,
+		dsc->dsc_version_minor == 0x2 ?
+		DRM_DSC_1_2_444 : DRM_DSC_1_1_PRE_SCR);
 	if (ret) {
 		DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
 		return ret;
@@ -1919,6 +2025,27 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 
 	dsc->initial_scale_value = drm_dsc_initial_scale_value(dsc);
 	dsc->line_buf_depth = dsc->bits_per_component + 1;
+
+	if (dsc->dsc_version_minor == 0x2 &&
+	    !dsc->native_422 && !dsc->native_420) {
+		u8 bpp = dsc->bits_per_pixel >> 4;
+		u8 uncompressed_bpg_rate = (3 * bpp + 2) * 3;
+		u8 bpg_offset;
+
+		if (dsc->slice_height < 8)
+			bpg_offset = 2 * (dsc->slice_height - 1);
+		else if (dsc->slice_height < 20)
+			bpg_offset = 12;
+		else if (dsc->slice_height <= 30)
+			bpg_offset = 13;
+		else if (dsc->slice_height < 42)
+			bpg_offset = 14;
+		else
+			bpg_offset = 15;
+
+		dsc->first_line_bpg_offset =
+			min(bpg_offset, uncompressed_bpg_rate - 3 * bpp);
+	}
 
 	return drm_dsc_compute_rc_parameters(dsc);
 }
@@ -2190,11 +2317,17 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 		dsi_set_tx_power_mode(0, msm_host);
 
 	msm_host->dma_cmd_ctrl_restore = dsi_read(msm_host, REG_DSI_CTRL);
+	/*
+	 * The command DMA is scheduled against the panel frame timing, so the
+	 * video engine has to stay enabled for the transfer.
+	 */
 	dsi_write(msm_host, REG_DSI_CTRL,
 		msm_host->dma_cmd_ctrl_restore |
 		DSI_CTRL_CMD_MODE_EN |
 		DSI_CTRL_ENABLE);
 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 1);
+	y900_pr("Y900XPREP id=%d ctrl_orig=%#x ctrl_now=%#x\n", msm_host->id,
+		msm_host->dma_cmd_ctrl_restore, dsi_read(msm_host, REG_DSI_CTRL));
 
 	return 0;
 }
@@ -2368,6 +2501,26 @@ void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
+	/*
+	 * A scheduled command waits for a line in the vertical front porch.
+	 * The video timing generator only produces those lines after the
+	 * first kickoff starts the video engine.  During panel init the
+	 * command must be triggered immediately.
+	 */
+	if (msm_host->mode && (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	    msm_host->video_engine_started) {
+		struct drm_display_mode *mode = msm_host->mode;
+		u32 vfp = mode->vsync_start - mode->vdisplay;
+		u32 line = mode->vtotal - vfp + 1;
+
+		dsi_write(msm_host, REG_DSI_DMA_SCHEDULE_CTRL,
+			  BIT(28) | (line & 0xffff));
+		dsi_write(msm_host, REG_DSI_DMA_SCHEDULE_CTRL2, 0);
+	} else {
+		dsi_write(msm_host, REG_DSI_DMA_SCHEDULE_CTRL, 0);
+		dsi_write(msm_host, REG_DSI_DMA_SCHEDULE_CTRL2, 0);
+	}
+
 	dsi_write(msm_host, REG_DSI_DMA_BASE, dma_base);
 	dsi_write(msm_host, REG_DSI_DMA_LEN, len);
 	dsi_write(msm_host, REG_DSI_TRIG_DMA, 1);
@@ -2419,6 +2572,8 @@ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
 		clk_req->bitclk_rate = msm_host->byte_clk_rate * 7;
 	else
 		clk_req->bitclk_rate = msm_host->byte_clk_rate * 8;
+	clk_req->bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+	clk_req->lanes = msm_host->lanes;
 	clk_req->escclk_rate = msm_host->esc_clk_rate;
 }
 
@@ -2439,9 +2594,17 @@ void msm_dsi_host_disable_irq(struct mipi_dsi_host *host)
 int msm_dsi_host_enable(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	u32 ctrl = dsi_read(msm_host, REG_DSI_CTRL);
 
-	dsi_op_mode_config(msm_host,
-		!!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO), true);
+	/*
+	 * The controller was enabled with VID_MODE_EN already set.  Keep that
+	 * state here; command DMA scheduling is gated separately until the
+	 * first kickoff is ready to consume video lines.
+	 */
+	ctrl &= ~DSI_CTRL_CMD_MODE_EN;
+	ctrl |= DSI_CTRL_ENABLE;
+	dsi_write(msm_host, REG_DSI_CTRL, ctrl);
+	msm_host->video_engine_started = false;
 
 	/* TODO: clock should be turned off for command mode,
 	 * and only turned on before MDP START.
@@ -2454,6 +2617,52 @@ int msm_dsi_host_enable(struct mipi_dsi_host *host)
 	 */
 	msm_host->enabled = true;
 	return 0;
+}
+
+void msm_dsi_host_video_engine_enable(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	bool first_start = !msm_host->video_engine_started;
+	u32 ctrl, before;
+
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
+		return;
+
+	ctrl = dsi_read(msm_host, REG_DSI_CTRL);
+	before = ctrl;
+	ctrl &= ~DSI_CTRL_CMD_MODE_EN;
+	ctrl |= DSI_CTRL_VID_MODE_EN | DSI_CTRL_ENABLE;
+	msm_host->video_engine_started = true;
+	dsi_write(msm_host, REG_DSI_CTRL, ctrl);
+	if (first_start) {
+		dev_info(&msm_host->pdev->dev,
+			 "DISPLAY_LINK start id=%d before=%#x written=%#x power=%u enabled=%u cphy=%u\n",
+			 msm_host->id, before, ctrl, msm_host->power_on,
+			 msm_host->enabled, msm_host->cphy_mode);
+		/* Diagnostic readbacks only while the existing link clocks are on. */
+		if (msm_host->power_on && msm_host->enabled) {
+			dev_info(&msm_host->pdev->dev,
+				 "DISPLAY_LINK status id=%d ctrl=%#x clk_ctrl=%#x clk_status=%#x status=%#x lane=%#x\n",
+				 msm_host->id, dsi_read(msm_host, REG_DSI_CTRL),
+				 dsi_read(msm_host, REG_DSI_CLK_CTRL),
+				 dsi_read(msm_host, REG_DSI_CLK_STATUS),
+				 dsi_read(msm_host, REG_DSI_STATUS0),
+				 dsi_read(msm_host, REG_DSI_LANE_STATUS));
+			dev_info(&msm_host->pdev->dev,
+				 "DISPLAY_LINK video id=%d mode=%#x comp=%#x active_h=%#x active_v=%#x total=%#x\n",
+				 msm_host->id, dsi_read(msm_host, REG_DSI_VID_CFG0),
+				 dsi_read(msm_host, REG_DSI_VIDEO_COMPRESSION_MODE_CTRL),
+				 dsi_read(msm_host, REG_DSI_ACTIVE_H),
+				 dsi_read(msm_host, REG_DSI_ACTIVE_V),
+				 dsi_read(msm_host, REG_DSI_TOTAL));
+			msm_dsi_manager_log_phy_state(msm_host->id);
+		}
+	}
+	y900_pr("Y900VIDEN id=%d ctrl=%#x clk=%#x ctl=%#x stat=%#x lane=%#x\n",
+		msm_host->id, ctrl, dsi_read(msm_host, REG_DSI_CLK_STATUS),
+		dsi_read(msm_host, REG_DSI_CLK_CTRL),
+		dsi_read(msm_host, REG_DSI_STATUS0),
+		dsi_read(msm_host, REG_DSI_LANE_STATUS));
 }
 
 int msm_dsi_host_disable(struct mipi_dsi_host *host)
@@ -2530,8 +2739,8 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 		goto fail_disable_clk;
 	}
 
-	dsi_timing_setup(msm_host, is_bonded_dsi);
 	dsi_sw_reset(msm_host);
+	dsi_timing_setup(msm_host, is_bonded_dsi);
 	dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
 
 	msm_host->power_on = true;
@@ -2550,10 +2759,31 @@ unlock_ret:
 	return ret;
 }
 
+static int dsi_link_clk_park(struct msm_dsi_host *msm_host)
+{
+	struct device *dev = &msm_host->pdev->dev;
+	int byte_ret, pixel_ret;
+
+	if (!msm_host->xo_clk)
+		return 0;
+
+	/* Both parents must be live while the RCG switches away from the PLL. */
+	byte_ret = clk_set_parent(msm_host->byte_src_clk, msm_host->xo_clk);
+	pixel_ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->xo_clk);
+	dev_info(dev, "DISPLAY_CLOCK_PARK id=%d target=%s byte_ret=%d pixel_ret=%d\n",
+		 msm_host->id, __clk_get_name(msm_host->xo_clk), byte_ret, pixel_ret);
+	if (byte_ret || pixel_ret)
+		dev_err(dev, "DSI clock park failed: byte=%d pixel=%d\n",
+			byte_ret, pixel_ret);
+
+	return byte_ret ? byte_ret : pixel_ret;
+}
+
 int msm_dsi_host_power_off(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+	int ret = 0;
 
 	mutex_lock(&msm_host->dev_mutex);
 	if (!msm_host->power_on) {
@@ -2565,6 +2795,7 @@ int msm_dsi_host_power_off(struct mipi_dsi_host *host)
 
 	pinctrl_pm_select_sleep_state(&msm_host->pdev->dev);
 
+	ret = dsi_link_clk_park(msm_host);
 	cfg_hnd->ops->link_clk_disable(msm_host);
 	pm_runtime_put(&msm_host->pdev->dev);
 
@@ -2579,7 +2810,7 @@ int msm_dsi_host_power_off(struct mipi_dsi_host *host)
 
 unlock_ret:
 	mutex_unlock(&msm_host->dev_mutex);
-	return 0;
+	return ret;
 }
 
 int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
@@ -2587,16 +2818,32 @@ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
-	if (msm_host->mode) {
-		drm_mode_destroy(msm_host->dev, msm_host->mode);
-		msm_host->mode = NULL;
+	if (!msm_host->mode) {
+		msm_host->mode = drm_mode_duplicate(msm_host->dev, mode);
+		return msm_host->mode ? 0 : -ENOMEM;
 	}
 
-	msm_host->mode = drm_mode_duplicate(msm_host->dev, mode);
-	if (!msm_host->mode) {
-		pr_err("%s: cannot duplicate mode\n", __func__);
-		return -ENOMEM;
+	/* Full modesets power down before mode_set. On the Y900 the two
+	 * DVT2 links remain live for refresh changes; update each before
+	 * the next kickoff without re-enabling the PHY or the IRQ.
+	 */
+	if (msm_host->power_on && of_machine_is_compatible("lenovo,y900")) {
+		const struct msm_dsi_cfg_handler *cfg = msm_host->cfg_hnd;
+		int ret;
+
+		if (drm_mode_equal(msm_host->mode, mode))
+			return 0;
+		mutex_lock(&msm_host->dev_mutex);
+		drm_mode_copy(msm_host->mode, mode);
+		ret = cfg->ops->calc_clk_rate(msm_host, true);
+		if (!ret)
+			ret = cfg->ops->link_clk_set_rate(msm_host);
+		if (!ret)
+			dsi_timing_setup(msm_host, true);
+		mutex_unlock(&msm_host->dev_mutex);
+		return ret;
 	}
+	drm_mode_copy(msm_host->mode, mode);
 
 	return 0;
 }

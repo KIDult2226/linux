@@ -1,0 +1,55 @@
+name: Y900 loom10 kernel
+
+on:
+  push:
+    branches:
+      - y900/loom10
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Download source
+        run: |
+          set -e
+          if ! curl -LfsS --retry 2 \
+            "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
+            -o /tmp/source.tar.gz; then
+            rm -f /tmp/source.tar.gz
+            git clone --depth 1 --branch y900/loom10 \
+              "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/loom10-src
+            (cd /tmp/loom10-src && tar --exclude=.git -cf - .) | tar -xf -
+          else
+            tar -xzf /tmp/source.tar.gz --strip-components=1
+          fi
+          test -x y900/build-kernel.sh
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld llvm bc bison flex libssl-dev libelf-dev \
+            cpio gzip xz-utils kmod python3 libclang-dev
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          cargo install --locked bindgen-cli
+          bindgen --version
+
+      - name: Build kernel
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash y900/build-kernel.sh
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: loom10-kernel
+          path: artifacts/*
+          if-no-files-found: error

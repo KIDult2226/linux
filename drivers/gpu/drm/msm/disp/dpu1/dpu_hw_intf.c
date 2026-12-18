@@ -42,6 +42,7 @@
 #define INTF_DISPLAY_DATA_HCTL          0x064
 #define INTF_ACTIVE_DATA_HCTL           0x068
 
+#define INTF_DPU_SYNC_CTRL              0x190
 #define INTF_DSI_CMD_MODE_TRIGGER_EN    0x084
 #define INTF_PANEL_FORMAT               0x090
 
@@ -99,6 +100,32 @@
 #define INTF_CFG2_DATA_HCTL_EN	BIT(4)
 #define INTF_CFG2_DCE_DATA_COMPRESS     BIT(12)
 
+
+/* Bounded SM8750 first-kickoff diagnostic; caller owns active clocks. */
+void dpu_hw_intf_log_state(struct dpu_hw_intf *intf, const char *stage)
+{
+	struct dpu_hw_blk_reg_map *hw = &intf->hw;
+
+	pr_info("DISPLAY_ROUTE intf stage=%s id=%d mux=%#x sync=%#x en=%#x cfg=%#x cfg2=%#x format=%#x\n",
+		stage, intf->idx - INTF_0,
+		DPU_REG_READ(hw, INTF_MUX),
+		DPU_REG_READ(hw, INTF_DPU_SYNC_CTRL),
+		DPU_REG_READ(hw, INTF_TIMING_ENGINE_EN),
+		DPU_REG_READ(hw, INTF_CONFIG),
+		DPU_REG_READ(hw, INTF_CONFIG2),
+		DPU_REG_READ(hw, INTF_PANEL_FORMAT));
+	pr_info("DISPLAY_ROUTE intf_timing stage=%s id=%d hsync=%#x vsync=%#x display_h=%#x data_h=%#x\n",
+		stage, intf->idx - INTF_0,
+		DPU_REG_READ(hw, INTF_HSYNC_CTL),
+		DPU_REG_READ(hw, INTF_VSYNC_PERIOD_F0),
+		DPU_REG_READ(hw, INTF_DISPLAY_HCTL),
+		DPU_REG_READ(hw, INTF_DISPLAY_DATA_HCTL));
+	pr_info("DISPLAY_ROUTE intf_count stage=%s id=%d status=%#x frame=%u line=%u\n",
+		stage, intf->idx - INTF_0,
+		DPU_REG_READ(hw, INTF_STATUS),
+		DPU_REG_READ(hw, INTF_FRAME_COUNT),
+		DPU_REG_READ(hw, INTF_LINE_COUNT));
+}
 
 static void dpu_hw_intf_setup_timing_engine(struct dpu_hw_intf *intf,
 		const struct dpu_hw_intf_timing_params *p,
@@ -272,6 +299,20 @@ static void dpu_hw_intf_setup_timing_engine(struct dpu_hw_intf *intf,
 	}
 }
 
+static void dpu_hw_intf_enable_dpu_sync_ctrl(struct dpu_hw_intf *intf,
+		bool enable)
+{
+	struct dpu_hw_blk_reg_map *c = &intf->hw;
+	u32 ctrl = DPU_REG_READ(c, INTF_DPU_SYNC_CTRL);
+
+	if (enable)
+		ctrl |= BIT(0);
+	else
+		ctrl &= ~BIT(0);
+
+	DPU_REG_WRITE(c, INTF_DPU_SYNC_CTRL, ctrl);
+}
+
 static void dpu_hw_intf_enable_timing_engine(
 		struct dpu_hw_intf *intf,
 		u8 enable)
@@ -304,6 +345,7 @@ static void dpu_hw_intf_setup_prg_fetch(
 
 	DPU_REG_WRITE(c, INTF_CONFIG, fetch_enable);
 }
+
 
 static void dpu_hw_intf_bind_pingpong_blk(
 		struct dpu_hw_intf *intf,
@@ -640,6 +682,7 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 	c->ops.setup_prg_fetch  = dpu_hw_intf_setup_prg_fetch;
 	c->ops.get_status = dpu_hw_intf_get_status;
 	c->ops.enable_timing = dpu_hw_intf_enable_timing_engine;
+	c->ops.enable_dpu_sync_ctrl = dpu_hw_intf_enable_dpu_sync_ctrl;
 	c->ops.get_line_count = dpu_hw_intf_get_line_count;
 	c->ops.setup_misr = dpu_hw_intf_setup_misr;
 	c->ops.collect_misr = dpu_hw_intf_collect_misr;

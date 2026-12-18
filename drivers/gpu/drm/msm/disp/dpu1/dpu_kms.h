@@ -56,6 +56,8 @@
 
 extern bool dpu_use_virtual_planes;
 
+struct dpu_lutdma;
+
 struct dpu_kms {
 	struct msm_kms base;
 	struct drm_device *dev;
@@ -64,6 +66,10 @@ struct dpu_kms {
 
 	/* io/register spaces: */
 	void __iomem *mmio, *vbif;
+	struct dpu_lutdma *lutdma;
+	void __iomem *qactive_reg;
+	u32 qactive_restore;
+	bool qactive_saved;
 
 	struct regulator *vdd;
 	struct regulator *mmagic;
@@ -85,6 +91,7 @@ struct dpu_kms {
 	struct dpu_hw_mdp *hw_mdp;
 
 	bool has_danger_ctrl;
+	struct dpu_output_color *output_color;
 
 	struct platform_device *pdev;
 	bool rpm_enabled;

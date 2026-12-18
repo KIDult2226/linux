@@ -457,6 +457,15 @@ config VIDEO_OV02A10
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov02a10.
 
+config VIDEO_OV02B10
+	tristate "OmniVision OV02B10 sensor support"
+	help
+	  Video4Linux2 driver for the OmniVision OV02B10 one-lane RAW10
+	  camera sensor. Supports the 24 MHz, 1600x1200 mode.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called ov02b10.
+
 config VIDEO_OV02E10
 	tristate "OmniVision OV02E10 sensor support"
 	select V4L2_CCI_I2C

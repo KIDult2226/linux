@@ -33,6 +33,9 @@
 #include "dpu_formats.h"
 #include "dpu_hw_vbif.h"
 #include "dpu_kms.h"
+#include "dpu_hw_dspp.h"
+#include "dpu_lutdma.h"
+#include "dpu_output_color.h"
 #include "dpu_plane.h"
 #include "dpu_vbif.h"
 #include "dpu_writeback.h"
@@ -888,6 +891,8 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 
 static void _dpu_kms_hw_destroy(struct dpu_kms *dpu_kms)
 {
+	dpu_lutdma_destroy(dpu_kms->lutdma);
+	dpu_kms->lutdma = NULL;
 	dpu_kms->hw_intr = NULL;
 
 	/* safe to call these more than once during shutdown */
@@ -905,6 +910,7 @@ static void _dpu_kms_hw_destroy(struct dpu_kms *dpu_kms)
 static void dpu_kms_destroy(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
+	int ret;
 
 	if (!kms) {
 		DPU_ERROR("invalid kms\n");
@@ -912,6 +918,18 @@ static void dpu_kms_destroy(struct msm_kms *kms)
 	}
 
 	dpu_kms = to_dpu_kms(kms);
+
+	/* Resume restores a pending override before the register map goes away. */
+	if (dpu_kms->qactive_saved) {
+		ret = pm_runtime_resume_and_get(&dpu_kms->pdev->dev);
+		if (ret < 0) {
+			DPU_ERROR("cannot restore QACTIVE at teardown: %d\n", ret);
+		} else {
+			dpu_kms->qactive_reg = NULL;
+			pm_runtime_put_sync(&dpu_kms->pdev->dev);
+		}
+	}
+	dpu_kms->qactive_reg = NULL;
 
 	_dpu_kms_hw_destroy(dpu_kms);
 
@@ -1066,8 +1084,14 @@ static void dpu_kms_mdp_snapshot(struct msm_disp_state *disp_state, struct msm_k
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 }
 
+static void dpu_kms_quiesce(struct msm_kms *kms)
+{
+	dpu_lutdma_quiesce(to_dpu_kms(kms)->lutdma);
+}
+
 static const struct msm_kms_funcs kms_funcs = {
 	.hw_init         = dpu_kms_hw_init,
+	.init_output_color = dpu_output_color_init,
 	.irq_preinstall  = dpu_core_irq_preinstall,
 	.irq_postinstall = dpu_irq_postinstall,
 	.irq_uninstall   = dpu_core_irq_uninstall,
@@ -1080,6 +1104,7 @@ static const struct msm_kms_funcs kms_funcs = {
 	.complete_commit = dpu_kms_complete_commit,
 	.enable_vblank   = dpu_kms_enable_vblank,
 	.disable_vblank  = dpu_kms_disable_vblank,
+	.quiesce         = dpu_kms_quiesce,
 	.destroy         = dpu_kms_destroy,
 	.snapshot        = dpu_kms_mdp_snapshot,
 #ifdef CONFIG_DEBUG_FS
@@ -1133,12 +1158,28 @@ unsigned long dpu_kms_get_clk_rate(struct dpu_kms *dpu_kms, char *clock_name)
 	return clk_get_rate(clk);
 }
 
+/* Highest rate the clock can actually produce.  The perf ceiling must be this,
+ * not the rate the clock happens to sit at while probing: the OPP table is
+ * raised later (dpu_kms_init) and any mode above the boot-time rate was being
+ * rejected with MODE_CLOCK_HIGH.  See the TODO above dpu_core_perf_init(). */
+unsigned long dpu_kms_get_max_clk_rate(struct dpu_kms *dpu_kms, char *clock_name)
+{
+	struct clk *clk;
+
+	clk = msm_clk_bulk_get_clock(dpu_kms->clocks, dpu_kms->num_clocks, clock_name);
+	if (!clk)
+		return 0;
+
+	return clk_round_rate(clk, ULONG_MAX);
+}
+
 #define	DPU_PERF_DEFAULT_MAX_CORE_CLK_RATE	412500000
 
 static int dpu_kms_hw_init(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
 	struct drm_device *dev;
+	struct resource *res;
 	int rc = -EINVAL;
 	unsigned long max_core_clk_rate;
 	u32 core_rev;
@@ -1226,8 +1267,32 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 
 	dpu_kms->hw_vbif = hw;
 
+	/* Only initialize when a GC2 catalog entry requests this backend.
+	 * No resource or no acknowledged reset means no GC2 op/property.
+	 */
+	for (int i = 0; i < dpu_kms->catalog->dspp_count; i++) {
+		const struct dpu_dspp_cfg *dspp = &dpu_kms->catalog->dspp[i];
+
+		if (!dspp->sblk->gc.base || dspp->sblk->gc.version != 0x20000)
+			continue;
+		dpu_kms->lutdma = dpu_lutdma_init(dpu_kms);
+		if (IS_ERR(dpu_kms->lutdma)) {
+			drm_warn(dev, "GC2 REGDMA initialization failed: %ld\n",
+				 PTR_ERR(dpu_kms->lutdma));
+			dpu_kms->lutdma = NULL;
+		}
+		break;
+	}
+	if (dpu_lutdma_ready(dpu_kms->lutdma)) {
+		for (int i = 0; i < ARRAY_SIZE(dpu_kms->rm.dspp_blks); i++) {
+			if (dpu_kms->rm.dspp_blks[i])
+				dpu_hw_dspp_bind_regdma(to_dpu_hw_dspp(dpu_kms->rm.dspp_blks[i]),
+							dpu_kms->lutdma);
+		}
+	}
+
 	/* TODO: use the same max_freq as in dpu_kms_hw_init */
-	max_core_clk_rate = dpu_kms_get_clk_rate(dpu_kms, "core");
+	max_core_clk_rate = dpu_kms_get_max_clk_rate(dpu_kms, "core");
 	if (!max_core_clk_rate) {
 		DPU_DEBUG("max core clk rate not determined, using default\n");
 		max_core_clk_rate = DPU_PERF_DEFAULT_MAX_CORE_CLK_RATE;
@@ -1278,6 +1343,16 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 	}
 
 	dpu_vbif_init_memtypes(dpu_kms);
+
+	if (dpu_kms->catalog->qactive_offset) {
+		res = platform_get_resource_byname(dpu_kms->pdev, IORESOURCE_MEM, "mdp");
+		if (!res || resource_size(res) <
+		    (resource_size_t)dpu_kms->catalog->qactive_offset + sizeof(u32)) {
+			rc = -EINVAL;
+			goto err_pm_put;
+		}
+		dpu_kms->qactive_reg = dpu_kms->mmio + dpu_kms->catalog->qactive_offset;
+	}
 
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 
@@ -1423,7 +1498,7 @@ static int dpu_dev_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return msm_drv_probe(&pdev->dev, dpu_kms_init, &dpu_kms->base);
+	return msm_drv_probe(&pdev->dev, NULL, dpu_kms_init, &dpu_kms->base);
 }
 
 static void dpu_dev_remove(struct platform_device *pdev)
@@ -1431,43 +1506,88 @@ static void dpu_dev_remove(struct platform_device *pdev)
 	component_master_del(&pdev->dev, &msm_drm_ops);
 }
 
+/* Experimental SM8750 protocol test; all accesses require the DPU clocks. */
+static void dpu_kms_qactive_override(struct dpu_kms *dpu_kms, bool enable)
+{
+	u32 before, after;
+
+	if (!dpu_kms->qactive_reg || enable == dpu_kms->qactive_saved)
+		return;
+
+	if (enable) {
+		before = readl(dpu_kms->qactive_reg);
+		dpu_kms->qactive_restore = before;
+		dpu_kms->qactive_saved = true;
+		/* Stock asserts QACTIVE before the VBIF halt for mode2 entry. */
+		writel(before | BIT(31) | BIT(0), dpu_kms->qactive_reg);
+	} else {
+		before = readl(dpu_kms->qactive_reg);
+		/* The shared parent need not collapse between DPU callbacks. */
+		writel(dpu_kms->qactive_restore, dpu_kms->qactive_reg);
+		dpu_kms->qactive_saved = false;
+	}
+	/* Complete this register write before returning to the caller. */
+	after = readl(dpu_kms->qactive_reg);
+	pr_info("DPU_QACTIVE_TEST enable=%u before=%#x after=%#x saved=%#x\n",
+		enable, before, after, dpu_kms->qactive_restore);
+}
+
 static int __maybe_unused dpu_runtime_suspend(struct device *dev)
 {
 	int i;
-	struct platform_device *pdev = to_platform_device(dev);
-	struct msm_drm_private *priv = platform_get_drvdata(pdev);
+	struct msm_drm_private *priv = msm_drm_get_priv(dev);
 	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
+
+	if (!dpu_lutdma_idle(dpu_kms->lutdma))
+		return -EBUSY;
+
+	pr_info("DPU_VBIF_BOOT suspend_begin registered=%u hw=%u parent_active=%u\n",
+		READ_ONCE(dpu_kms->dev->registered), !!dpu_kms->hw_vbif,
+		pm_runtime_active(dev->parent));
+	/*
+	 * The MDSS power domain may collapse as soon as the clocks are gone;
+	 * halt the VBIF AXI ports first where the hardware asks for it.
+	 */
+	dpu_kms_qactive_override(dpu_kms, true);
+	dpu_vbif_axi_halt_request(dpu_kms);
 
 	clk_bulk_disable_unprepare(dpu_kms->num_clocks, dpu_kms->clocks);
 
 	for (i = 0; i < dpu_kms->num_paths; i++)
 		icc_set_bw(dpu_kms->path[i], 0, 0);
 
+	pr_info("DPU_VBIF_BOOT suspend_end\n");
 	return 0;
 }
 
 static int __maybe_unused dpu_runtime_resume(struct device *dev)
 {
 	int rc = -1;
-	struct platform_device *pdev = to_platform_device(dev);
-	struct msm_drm_private *priv = platform_get_drvdata(pdev);
+	struct msm_drm_private *priv = msm_drm_get_priv(dev);
 	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
 	struct drm_encoder *encoder;
 	struct drm_device *ddev;
 
 	ddev = dpu_kms->dev;
 
+	pr_info("DPU_VBIF_BOOT resume_begin registered=%u hw=%u parent_active=%u\n",
+		READ_ONCE(ddev->registered), !!dpu_kms->hw_vbif,
+		pm_runtime_active(dev->parent));
 	rc = clk_bulk_prepare_enable(dpu_kms->num_clocks, dpu_kms->clocks);
+	pr_info("DPU_VBIF_BOOT resume_clocks ret=%d\n", rc);
 	if (rc) {
 		DPU_ERROR("clock enable failed rc:%d\n", rc);
 		return rc;
 	}
 
+	dpu_vbif_axi_halt_release(dpu_kms);
+	dpu_kms_qactive_override(dpu_kms, false);
 	dpu_vbif_init_memtypes(dpu_kms);
 
 	drm_for_each_encoder(encoder, ddev)
 		dpu_encoder_virt_runtime_resume(encoder);
 
+	pr_info("DPU_VBIF_BOOT resume_end\n");
 	return rc;
 }
 

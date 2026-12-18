@@ -30,6 +30,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/y900_trace.h>
 #include <linux/moduleparam.h>
 
 #include <drm/drm_bridge.h>
@@ -465,14 +466,17 @@ static int __drm_helper_update_and_validate(struct drm_connector *connector,
 			continue;
 
 		mode->status = drm_mode_validate_driver(dev, mode);
+		y900_pr("Y900VAL %s drv=%d\n", mode->name, mode->status);
 		if (mode->status != MODE_OK)
 			continue;
 
 		mode->status = drm_mode_validate_size(mode, maxX, maxY);
+		y900_pr("Y900VAL %s size=%d (max %ux%u)\n", mode->name, mode->status, maxX, maxY);
 		if (mode->status != MODE_OK)
 			continue;
 
 		mode->status = drm_mode_validate_flag(mode, mode_flags);
+		y900_pr("Y900VAL %s flag=%d\n", mode->name, mode->status);
 		if (mode->status != MODE_OK)
 			continue;
 
@@ -482,6 +486,7 @@ static int __drm_helper_update_and_validate(struct drm_connector *connector,
 
 		ret = drm_mode_validate_pipeline(mode, connector, ctx,
 						 &mode->status);
+		y900_pr("Y900VAL %s pipe ret=%d status=%d\n", mode->name, ret, mode->status);
 		if (ret) {
 			drm_dbg_kms(dev,
 				    "drm_mode_validate_pipeline failed: %d\n",

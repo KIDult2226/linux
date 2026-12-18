@@ -18,6 +18,7 @@
 #include <drm/drm_gem_atomic_helper.h>
 
 #include <linux/soc/qcom/ubwc.h>
+#include <linux/y900_trace.h>
 
 #include "msm_drv.h"
 #include "dpu_kms.h"
@@ -893,6 +894,18 @@ static int dpu_plane_split(struct drm_plane *plane,
 		num_stages = 1;
 
 	/*
+	 * A stage is served by num_stages mixers; when several stages are used
+	 * each mixer is narrower than caps->max_linewidth, so the per-pipe
+	 * limit must follow the mixer width or the wide-rect split never
+	 * happens and the plane stays on one SSPP per stage.
+	 */
+	if (num_stages > 1) {
+		u32 per_pipe = mode->hdisplay / (num_stages * PIPES_PER_STAGE);
+
+		max_linewidth = min(max_linewidth, per_pipe);
+	}
+
+	/*
 	 * For wide plane that exceeds SSPP rectangle constrain, it needed to
 	 * be split and mapped to 2 rectangles with 1 config for 2:2:1.
 	 * For 2 interfaces cases, such as dual DSI, 2:2:2 topology is needed.
@@ -1185,6 +1198,18 @@ static int dpu_plane_atomic_check(struct drm_plane *plane,
 	if (plane_state->crtc)
 		crtc_state = drm_atomic_get_new_crtc_state(state,
 							   plane_state->crtc);
+
+	/*
+	 * pipe[]/pipe_cfg[] are carried over from the previous state; with
+	 * several stages some of them are never reassigned, so start from a
+	 * clean slate or stale pointers leak into the commit.
+	 */
+	{
+		struct dpu_plane_state *y900_pst = to_dpu_plane_state(plane_state);
+
+		memset(y900_pst->pipe, 0, sizeof(y900_pst->pipe));
+		memset(y900_pst->pipe_cfg, 0, sizeof(y900_pst->pipe_cfg));
+	}
 
 	ret = dpu_plane_atomic_check_nosspp(plane, plane_state, crtc_state);
 	if (ret)
@@ -1576,6 +1601,18 @@ static void dpu_plane_sspp_atomic_update(struct drm_plane *plane,
 	for (i = 0; i < PIPES_PER_PLANE; i++) {
 		if (!drm_rect_width(&pstate->pipe_cfg[i].src_rect))
 			continue;
+		{
+			static int y900_bw_dbg;
+
+			if (y900_bw_dbg < 8) {
+				y900_bw_dbg++;
+				y900_pr("Y900BW pipe%d src=%dx%d dst=%dx%d\n", i,
+				       drm_rect_width(&pstate->pipe_cfg[i].src_rect),
+				       drm_rect_height(&pstate->pipe_cfg[i].src_rect),
+				       drm_rect_width(&pstate->pipe_cfg[i].dst_rect),
+				       drm_rect_height(&pstate->pipe_cfg[i].dst_rect));
+			}
+		}
 		pstate->plane_fetch_bw += _dpu_plane_calc_bw(pdpu->catalog, fmt,
 							     &crtc->mode, &pstate->pipe_cfg[i]);
 

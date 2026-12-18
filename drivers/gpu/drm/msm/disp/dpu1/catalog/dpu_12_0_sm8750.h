@@ -19,6 +19,16 @@ static const struct dpu_caps sm8750_dpu_caps = {
 	.pixel_ram_size = DEFAULT_PIXEL_RAM_SIZE,
 };
 
+/* REGDMA3 DB block and client policy from the SM8750 hardware layout. */
+static const struct dpu_lutdma_cfg sm8750_lutdma = {
+	.version = 0x30000,
+	.db_base = 0,
+	.xin_id = 7,
+	.clk_ctrl = DPU_CLK_CTRL_REG_DMA,
+	.read_ot_limit = 40,
+	.qos = { 4, 4, 4, 4, 5, 5, 5, 5 },
+};
+
 static const struct dpu_mdp_cfg sm8750_mdp = {
 	.name = "top_0",
 	.base = 0, .len = 0x494,
@@ -197,19 +207,19 @@ static const struct dpu_dspp_cfg sm8750_dspp[] = {
 	{
 		.name = "dspp_0", .id = DSPP_0,
 		.base = 0x54000, .len = 0x1800,
-		.sblk = &sm8750_dspp_sblk,
+		.sblk = &sm8750_regdma_dspp_sblk,
 	}, {
 		.name = "dspp_1", .id = DSPP_1,
 		.base = 0x56000, .len = 0x1800,
-		.sblk = &sm8750_dspp_sblk,
+		.sblk = &sm8750_regdma_dspp_sblk,
 	}, {
 		.name = "dspp_2", .id = DSPP_2,
 		.base = 0x58000, .len = 0x1800,
-		.sblk = &sm8750_dspp_sblk,
+		.sblk = &sm8750_regdma_dspp_sblk,
 	}, {
 		.name = "dspp_3", .id = DSPP_3,
 		.base = 0x5a000, .len = 0x1800,
-		.sblk = &sm8750_dspp_sblk,
+		.sblk = &sm8750_regdma_dspp_sblk,
 	},
 };
 
@@ -464,6 +474,9 @@ const struct dpu_mdss_cfg dpu_sm8750_cfg = {
 	.mdss_ver = &sm8750_mdss_ver,
 	.caps = &sm8750_dpu_caps,
 	.mdp = &sm8750_mdp,
+	.lutdma = &sm8750_lutdma,
+	/* UIDLE is at MDSS + 0x80000; the MDP mapping starts at +0x1000. */
+	.qactive_offset = 0x7f00c,
 	.cdm = &dpu_cdm_5_x,
 	.ctl_count = ARRAY_SIZE(sm8750_ctl),
 	.ctl = sm8750_ctl,
@@ -485,7 +498,7 @@ const struct dpu_mdss_cfg dpu_sm8750_cfg = {
 	.cwb = sm8650_cwb,
 	.intf_count = ARRAY_SIZE(sm8750_intf),
 	.intf = sm8750_intf,
-	.vbif = &sm8650_vbif,
+	.vbif = &sm8750_vbif,
 	.perf = &sm8750_perf_data,
 };
 

@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/y900_trace.h>
 #include <linux/platform_device.h>
 #include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
@@ -753,6 +754,7 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 	}
 
 	ret = regulator_bulk_enable(phy->cfg->num_regulators, phy->supplies);
+	y900_pr("Y900PHY enable id=%d regs=%d bulk=%d\n", phy->id, phy->cfg->num_regulators, ret);
 	if (ret) {
 		DRM_DEV_ERROR(dev, "%s: regulator enable failed, %d\n",
 			__func__, ret);
@@ -760,6 +762,7 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 	}
 
 	ret = phy->cfg->ops.enable(phy, clk_req);
+	y900_pr("Y900PHY ops.enable id=%d -> %d\n", phy->id, ret);
 	if (ret) {
 		DRM_DEV_ERROR(dev, "%s: phy enable failed, %d\n", __func__, ret);
 		goto phy_en_fail;
@@ -844,6 +847,19 @@ int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy)
 	}
 
 	return 0;
+}
+
+/* Caller retains the enabled PHY and host clocks; do not change PM votes. */
+void msm_dsi_phy_log_state(struct msm_dsi_phy *phy)
+{
+	if (!phy || !phy->cfg->ops.log_state)
+		return;
+	if (!pm_runtime_active(&phy->pdev->dev)) {
+		dev_info(&phy->pdev->dev, "DISPLAY_PHY inactive id=%d\n", phy->id);
+		return;
+	}
+
+	phy->cfg->ops.log_state(phy);
 }
 
 void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy)

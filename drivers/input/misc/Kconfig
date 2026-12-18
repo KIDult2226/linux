@@ -13,6 +13,18 @@ menuconfig INPUT_MISC
 
 if INPUT_MISC
 
+config INPUT_LENOVO_YOGA_KEYBOARD
+	tristate "Lenovo Yoga Tab UART keyboard and trackpad"
+	depends on SERIAL_DEV_BUS && GPIOLIB && PINCTRL
+	select NEW_LEDS
+	select LEDS_CLASS
+	help
+	  Support the detachable UART keyboard and trackpad on Lenovo TB522FU,
+	  its attachment/lid switches and white keyboard backlight.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called lenovo-yoga-keyboard.
+
 config INPUT_88PM860X_ONKEY
 	tristate "88PM860x ONKEY support"
 	depends on MFD_88PM860X

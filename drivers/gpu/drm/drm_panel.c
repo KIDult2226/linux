@@ -24,6 +24,8 @@
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 
+#include <linux/y900_dsi.h>
+
 static DEFINE_MUTEX(panel_lock);
 static LIST_HEAD(panel_list);
 
@@ -138,6 +140,9 @@ static void panel_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 	if (old_crtc_state && old_crtc_state->self_refresh_active)
 		return;
 
+	if (y900_keep_dsi_link(atomic_state, encoder))
+		return;
+
 	drm_panel_prepare(panel);
 }
 
@@ -155,6 +160,9 @@ static void panel_bridge_atomic_enable(struct drm_bridge *bridge,
 
 	old_crtc_state = drm_atomic_get_old_crtc_state(atomic_state, crtc);
 	if (old_crtc_state && old_crtc_state->self_refresh_active)
+		return;
+
+	if (y900_keep_dsi_link(atomic_state, encoder))
 		return;
 
 	drm_panel_enable(panel);
@@ -176,6 +184,9 @@ static void panel_bridge_atomic_disable(struct drm_bridge *bridge,
 	if (new_crtc_state && new_crtc_state->self_refresh_active)
 		return;
 
+	if (y900_keep_dsi_link(atomic_state, encoder))
+		return;
+
 	drm_panel_disable(panel);
 }
 
@@ -193,6 +204,9 @@ static void panel_bridge_atomic_post_disable(struct drm_bridge *bridge,
 
 	new_crtc_state = drm_atomic_get_new_crtc_state(atomic_state, crtc);
 	if (new_crtc_state && new_crtc_state->self_refresh_active)
+		return;
+
+	if (y900_keep_dsi_link(atomic_state, encoder))
 		return;
 
 	drm_panel_unprepare(panel);

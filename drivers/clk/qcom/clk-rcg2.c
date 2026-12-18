@@ -4,6 +4,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/y900_trace.h>
 #include <linux/bitops.h>
 #include <linux/err.h>
 #include <linux/bug.h>
@@ -1119,6 +1120,16 @@ static const struct frac_entry frac_table_pixel[] = {
 	{ 2, 3 },
 	{ 16, 35},
 	{ 4, 15},
+	/*
+	 * CPHY: dsiclk is post_out_div/pix_clk_div; with pix_clk_div=1 it is
+	 * 146.29MHz and the panel's 117.03MHz pclk is exactly 4/5 of it.
+	 * The old entry here was 8/5 (m > n), which the M/N divider cannot
+	 * represent: __clk_rcg2_configure_mnd() computes n-m as an unsigned
+	 * value and programs garbage (pclk read back as 2.24MHz), so the DPU
+	 * never saw a vblank.  Keep m <= n; CLK_SET_RATE_PARENT on the pixel
+	 * RCG then programs pix_clk_div=1 by itself.
+	 */
+	{ 4, 5 },
 	{ }
 };
 
@@ -1133,6 +1144,9 @@ static int clk_pixel_determine_rate(struct clk_hw *hw,
 		request = (req->rate * frac->den) / frac->num;
 
 		src_rate = clk_hw_round_rate(req->best_parent_hw, request);
+		y900_pr("Y900PX want=%lu frac=%u/%u req=%lu src=%lu w=%s\n",
+			req->rate, frac->num, frac->den, request, src_rate,
+			clk_hw_get_name(req->best_parent_hw));
 		if ((src_rate < (request - delta)) ||
 			(src_rate > (request + delta)))
 			continue;

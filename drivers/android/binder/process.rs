@@ -544,7 +544,8 @@ impl Process {
     }
 
     pub(crate) fn pid_in_current_ns(&self) -> kernel::task::Pid {
-        self.task.tgid_nr_ns(None)
+        let current = kernel::current!();
+        self.task.tgid_nr_ns(current.active_pid_ns())
     }
 
     #[inline(never)]
@@ -1616,11 +1617,13 @@ fn get_frozen_status(data: UserSlice) -> Result {
     let mut info = reader.read::<BinderFrozenStatusInfo>()?;
     info.sync_recv = 0;
     info.async_recv = 0;
+    let current = kernel::current!();
+    let pidns = current.active_pid_ns();
     let mut found = false;
 
     for ctx in crate::context::get_all_contexts()? {
         ctx.for_each_proc(|proc| {
-            if proc.task.pid() == info.pid as Pid {
+            if proc.task.tgid_nr_ns(pidns) == info.pid as Pid {
                 found = true;
                 let inner = proc.inner.lock();
                 let txns_pending = inner.txns_pending_locked();

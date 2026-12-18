@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/ovti,ov02b10.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OmniVision OV02B10 CMOS image sensor
+
+maintainers:
+  - Codex <codex@localhost.localdomain>
+
+description:
+  The OV02B10 is a 1600 by 1200 pixel Bayer image sensor with a single-lane
+  MIPI CSI-2 output. This binding describes its external clock, analog and
+  I/O supplies, active-low reset, and CSI-2 connection.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: ovti,ov02b10
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog supply, nominally 2.8 V.
+
+  dovdd-supply:
+    description: Digital I/O supply, nominally 1.8 V.
+
+  reset-gpios:
+    description: Active-low sensor reset.
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          data-lanes:
+            items:
+              - const: 1
+
+          link-frequencies: true
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+    required:
+      - endpoint
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - avdd-supply
+  - dovdd-supply
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera-sensor@3c {
+            compatible = "ovti,ov02b10";
+            reg = <0x3c>;
+            clocks = <&sensor_clk>;
+            assigned-clocks = <&sensor_clk>;
+            assigned-clock-rates = <24000000>;
+            reset-gpios = <&gpio 109 GPIO_ACTIVE_LOW>;
+            avdd-supply = <&camera_avdd>;
+            dovdd-supply = <&camera_dovdd>;
+
+            port {
+                ov02b10_out: endpoint {
+                    data-lanes = <1>;
+                    link-frequencies = /bits/ 64 <330000000>;
+                    remote-endpoint = <&csiphy_in>;
+                };
+            };
+        };
+    };

@@ -4,6 +4,8 @@
  */
 
 #include "drm/drm_bridge_connector.h"
+#include <linux/y900_trace.h>
+#include <linux/y900_dsi.h>
 
 #include "msm_kms.h"
 #include "dsi.h"
@@ -29,6 +31,7 @@ struct msm_dsi_manager {
 };
 
 static struct msm_dsi_manager msm_dsim_glb;
+static atomic_t y900_panel_init_depth = ATOMIC_INIT(0);
 
 #define IS_BONDED_DSI()		(msm_dsim_glb.is_bonded_dsi)
 #define IS_SYNC_NEEDED()	(msm_dsim_glb.is_sync_needed)
@@ -128,6 +131,7 @@ static int enable_phy(struct msm_dsi *msm_dsi,
 	bool is_bonded_dsi = IS_BONDED_DSI();
 
 	msm_dsi_host_get_phy_clk_req(msm_dsi->host, &clk_req, is_bonded_dsi);
+	pr_info("Y900PHYEN enable_phy id=%d bonded=%d\n", msm_dsi->id, is_bonded_dsi);
 
 	return msm_dsi_phy_enable(msm_dsi->phy, &clk_req, shared_timings);
 }
@@ -147,6 +151,7 @@ dsi_mgr_phy_enable(int id,
 	 * and enable both PHYs before any PLL clock operation.
 	 */
 	if (IS_BONDED_DSI() && mdsi && sdsi) {
+		pr_info("Y900PHYEN mgr id=%d master=%d slave=%d\n", id, mdsi->id, sdsi->id);
 		if (!mdsi->phy_enabled && !sdsi->phy_enabled) {
 			msm_dsi_host_reset_phy(mdsi->host);
 			msm_dsi_host_reset_phy(sdsi->host);
@@ -220,6 +225,8 @@ static int dsi_mgr_bridge_power_on(struct drm_bridge *bridge)
 
 	DBG("id=%d", id);
 
+	pr_info("Y900PWR id=%d bonded=%d\n", id, is_bonded_dsi);
+
 	ret = dsi_mgr_phy_enable(id, phy_shared_timings);
 	if (ret)
 		goto phy_en_fail;
@@ -285,7 +292,13 @@ static void dsi_mgr_bridge_pre_enable(struct drm_bridge *bridge,
 	bool is_bonded_dsi = IS_BONDED_DSI();
 	int ret;
 
+	if (y900_keep_dsi_link(commit, bridge->encoder))
+		return;
+
 	DBG("id=%d", id);
+
+	pr_info("Y900PRE id=%d bonded=%d master=%d\n", id, is_bonded_dsi,
+		msm_dsim_glb.master_dsi_link_id);
 
 	/* Do nothing with the host if it is slave-DSI in case of bonded DSI */
 	if (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))
@@ -332,6 +345,119 @@ void msm_dsi_manager_tpg_enable(void)
 	}
 }
 
+static int y900_tpg_val;
+static int y900_tpg_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_int(val, kp);
+
+	if (!ret && y900_tpg_val)
+		msm_dsi_manager_tpg_enable();
+
+	return ret;
+}
+
+static const struct kernel_param_ops y900_tpg_ops = {
+	.set = y900_tpg_set,
+	.get = param_get_int,
+};
+
+module_param_cb(y900_tpg, &y900_tpg_ops, &y900_tpg_val, 0644);
+MODULE_PARM_DESC(y900_tpg, "Enable the DSI test pattern generator (diagnostic)");
+
+void msm_dsi_manager_log_phy_state(int id)
+{
+	struct msm_dsi *dsi, *mdsi, *sdsi;
+	bool enabled;
+
+	if (id < 0 || id >= DSI_MAX)
+		return;
+	dsi = dsi_mgr_get_dsi(id);
+	if (!dsi)
+		return;
+
+	/* Bonded PHYs stay enabled while either controller owns a reference. */
+	mdsi = dsi_mgr_get_dsi(DSI_CLOCK_MASTER);
+	sdsi = dsi_mgr_get_dsi(DSI_CLOCK_SLAVE);
+	if (IS_BONDED_DSI() && mdsi && sdsi)
+		enabled = mdsi->phy_enabled || sdsi->phy_enabled;
+	else
+		enabled = dsi->phy_enabled;
+	if (enabled)
+		msm_dsi_phy_log_state(dsi->phy);
+}
+
+void msm_dsi_manager_video_engine_enable_link(int id)
+{
+	struct msm_dsi *dsi = dsi_mgr_get_dsi(id);
+
+	if (!dsi || !dsi->host)
+		return;
+	msm_dsi_host_video_engine_enable(dsi->host);
+}
+
+void msm_dsi_manager_video_engine_enable(void)
+{
+	int i;
+
+	/*
+	 * The panel init sequence runs through the command engine after the
+	 * DPU post-kickoff path has already enabled the INTF timing.  Starting
+	 * the video engine in the middle of that sequence makes the next DCS
+	 * command wait forever for the video engine to become idle.  Defer the
+	 * actual start until y900_dsi_panel_init_end().
+	 */
+	if (atomic_read(&y900_panel_init_depth))
+		return;
+
+	for (i = 0; i < DSI_MAX; i++)
+		msm_dsi_manager_video_engine_enable_link(i);
+}
+
+void y900_dsi_panel_init_begin(void)
+{
+	atomic_inc(&y900_panel_init_depth);
+}
+EXPORT_SYMBOL_GPL(y900_dsi_panel_init_begin);
+
+void y900_dsi_panel_init_end(void)
+{
+	atomic_dec(&y900_panel_init_depth);
+}
+EXPORT_SYMBOL_GPL(y900_dsi_panel_init_end);
+
+static void dsi_mgr_bridge_disable(struct drm_bridge *bridge,
+				   struct drm_atomic_commit *commit)
+{
+	int id = dsi_mgr_bridge_get_id(bridge);
+	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
+	struct msm_dsi *msm_dsi1 = dsi_mgr_get_dsi(DSI_1);
+	struct mipi_dsi_host *host = msm_dsi->host;
+	bool is_bonded_dsi = IS_BONDED_DSI();
+	int ret;
+
+	if (y900_keep_dsi_link(commit, bridge->encoder))
+		return;
+
+	if (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))
+		return;
+
+	/*
+	 * Stop the video engine while the link is still powered so that the
+	 * panel can send its DCS display-off sequence in its own ->disable().
+	 * Doing this in post_disable() is too late: the panel bridge runs
+	 * after the DSI bridge there, when the host is already off.
+	 */
+	ret = msm_dsi_host_disable(host);
+	if (ret)
+		pr_err("%s: host %d disable failed, %d\n", __func__, id, ret);
+
+	if (is_bonded_dsi && msm_dsi1) {
+		ret = msm_dsi_host_disable(msm_dsi1->host);
+		if (ret)
+			pr_err("%s: host1 disable failed, %d\n", __func__, ret);
+	}
+}
+
 static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
 					struct drm_atomic_commit *commit)
 {
@@ -341,6 +467,9 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
 	struct mipi_dsi_host *host = msm_dsi->host;
 	bool is_bonded_dsi = IS_BONDED_DSI();
 	int ret;
+
+	if (y900_keep_dsi_link(commit, bridge->encoder))
+		return;
 
 	DBG("id=%d", id);
 
@@ -352,16 +481,6 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
 	if (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))
 		goto disable_phy;
 
-	ret = msm_dsi_host_disable(host);
-	if (ret)
-		pr_err("%s: host %d disable failed, %d\n", __func__, id, ret);
-
-	if (is_bonded_dsi && msm_dsi1) {
-		ret = msm_dsi_host_disable(msm_dsi1->host);
-		if (ret)
-			pr_err("%s: host1 disable failed, %d\n", __func__, ret);
-	}
-
 	msm_dsi_host_disable_irq(host);
 	if (is_bonded_dsi && msm_dsi1)
 		msm_dsi_host_disable_irq(msm_dsi1->host);
@@ -369,16 +488,22 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
 	/* Save PHY status if it is a clock source */
 	msm_dsi_phy_pll_save_state(msm_dsi->phy);
 
-	ret = msm_dsi_host_power_off(host);
-	if (ret)
-		pr_err("%s: host %d power off failed,%d\n", __func__, id, ret);
-
+	/*
+	 * Stop the slave link clocks before their master clock source. The
+	 * master's PLL unprepare also gates the slave PHY global clock, so
+	 * powering the master off first can strand the slave branch clocks.
+	 * Keep the same order as the bridge error unwind above.
+	 */
 	if (is_bonded_dsi && msm_dsi1) {
 		ret = msm_dsi_host_power_off(msm_dsi1->host);
 		if (ret)
 			pr_err("%s: host1 power off failed, %d\n",
 								__func__, ret);
 	}
+
+	ret = msm_dsi_host_power_off(host);
+	if (ret)
+		pr_err("%s: host %d power off failed,%d\n", __func__, id, ret);
 
 disable_phy:
 	dsi_mgr_phy_disable(id);
@@ -399,9 +524,11 @@ static void dsi_mgr_bridge_mode_set(struct drm_bridge *bridge,
 	if (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))
 		return;
 
-	msm_dsi_host_set_display_mode(host, adjusted_mode);
-	if (is_bonded_dsi && other_dsi)
-		msm_dsi_host_set_display_mode(other_dsi->host, adjusted_mode);
+	if (msm_dsi_host_set_display_mode(host, adjusted_mode))
+		dev_err(&msm_dsi->pdev->dev, "DSI mode update failed\n");
+	if (is_bonded_dsi && other_dsi &&
+	    msm_dsi_host_set_display_mode(other_dsi->host, adjusted_mode))
+		dev_err(&other_dsi->pdev->dev, "DSI mode update failed\n");
 }
 
 static enum drm_mode_status dsi_mgr_bridge_mode_valid(struct drm_bridge *bridge,
@@ -417,22 +544,34 @@ static enum drm_mode_status dsi_mgr_bridge_mode_valid(struct drm_bridge *bridge,
 
 	byte_clk_rate = dsi_byte_clk_get_rate(host, IS_BONDED_DSI(), mode);
 
+	y900_pr("Y900MV id=%d clock=%d htotal=%d vtotal=%d bonded=%d byte_clk=%lu opp_count=%d\n",
+		id, mode->clock, mode->htotal, mode->vtotal, IS_BONDED_DSI(),
+		byte_clk_rate, dev_pm_opp_get_opp_count(&pdev->dev));
+
 	opp = dev_pm_opp_find_freq_ceil(&pdev->dev, &byte_clk_rate);
 	if (!IS_ERR(opp)) {
 		dev_pm_opp_put(opp);
+		y900_pr("Y900MV id=%d OPP_OK\n", id);
 	} else if (PTR_ERR(opp) == -ERANGE) {
 		/*
 		 * An empty table is created by devm_pm_opp_set_clkname() even
 		 * if there is none. Thus find_freq_ceil will still return
 		 * -ERANGE in such case.
 		 */
-		if (dev_pm_opp_get_opp_count(&pdev->dev) != 0)
+		if (dev_pm_opp_get_opp_count(&pdev->dev) != 0) {
+			y900_pr("Y900MV id=%d MODE_CLOCK_RANGE\n", id);
 			return MODE_CLOCK_RANGE;
+		}
 	} else {
-		return MODE_ERROR;
+			y900_pr("Y900MV id=%d MODE_ERROR\n", id);
+			return MODE_ERROR;
 	}
 
-	return msm_dsi_host_check_dsc(host, mode);
+	{
+		enum drm_mode_status st = msm_dsi_host_check_dsc(host, mode);
+		y900_pr("Y900MV id=%d dsc_check=%d\n", id, st);
+		return st;
+	}
 }
 
 static int dsi_mgr_bridge_attach(struct drm_bridge *bridge,
@@ -452,6 +591,7 @@ static const struct drm_bridge_funcs dsi_mgr_bridge_funcs = {
 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
 	.attach = dsi_mgr_bridge_attach,
 	.atomic_pre_enable = dsi_mgr_bridge_pre_enable,
+	.atomic_disable = dsi_mgr_bridge_disable,
 	.atomic_post_disable = dsi_mgr_bridge_post_disable,
 	.mode_set = dsi_mgr_bridge_mode_set,
 	.mode_valid = dsi_mgr_bridge_mode_valid,

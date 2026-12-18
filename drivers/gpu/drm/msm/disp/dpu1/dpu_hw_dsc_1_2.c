@@ -58,6 +58,26 @@
 #define DSC_DATA_IN_SWAP           0x08
 #define DSC_CLK_CTRL               0x0C
 
+/* Bounded SM8750 first-kickoff diagnostic; caller owns active clocks. */
+void dpu_hw_dsc_1_2_log_state(struct dpu_hw_dsc *dsc, const char *stage)
+{
+	struct dpu_hw_blk_reg_map *hw = &dsc->hw;
+	const struct dpu_dsc_sub_blks *sblk = dsc->caps->sblk;
+
+	pr_info("DISPLAY_ROUTE dsc stage=%s id=%d common=%#x mux=%#x cfg=%#x df=%#x main=%#x\n",
+		stage, dsc->idx - DSC_0,
+		DPU_REG_READ(hw, DSC_CMN_MAIN_CNF),
+		DPU_REG_READ(hw, sblk->ctl.base + DSC_CTL),
+		DPU_REG_READ(hw, sblk->ctl.base + DSC_CFG),
+		DPU_REG_READ(hw, sblk->enc.base + ENC_DF_CTRL),
+		DPU_REG_READ(hw, sblk->enc.base + DSC_MAIN_CONF));
+	pr_info("DISPLAY_ROUTE dsc_size stage=%s id=%d picture=%#x slice=%#x chunk=%#x\n",
+		stage, dsc->idx - DSC_0,
+		DPU_REG_READ(hw, sblk->enc.base + DSC_PICTURE_SIZE),
+		DPU_REG_READ(hw, sblk->enc.base + DSC_SLICE_SIZE),
+		DPU_REG_READ(hw, sblk->enc.base + DSC_MISC_SIZE));
+}
+
 static int _dsc_calc_output_buf_max_addr(struct dpu_hw_dsc *hw_dsc, int num_softslice)
 {
 	int max_addr = 2400 / num_softslice;

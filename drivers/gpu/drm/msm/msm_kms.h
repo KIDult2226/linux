@@ -25,6 +25,9 @@
 struct msm_kms_funcs {
 	/* hw initialization: */
 	int (*hw_init)(struct msm_kms *kms);
+	/* Returns true when KMS converts the fixed-panel signal internally. */
+	bool (*init_output_color)(struct msm_kms *kms, struct drm_connector *connector,
+				 const struct device_node *panel);
 	/* irq handling: */
 	void (*irq_preinstall)(struct msm_kms *kms);
 	int (*irq_postinstall)(struct msm_kms *kms);
@@ -104,6 +107,10 @@ struct msm_kms_funcs {
 	/* misc: */
 	long (*round_pixclk)(struct msm_kms *kms, unsigned long rate,
 			struct drm_encoder *encoder);
+	/* Called in process context before KMS uninit or machine shutdown.
+	 * Must return only after device DMA no longer accesses its buffers.
+	 */
+	void (*quiesce)(struct msm_kms *kms);
 	/* cleanup: */
 	void (*destroy)(struct msm_kms *kms);
 

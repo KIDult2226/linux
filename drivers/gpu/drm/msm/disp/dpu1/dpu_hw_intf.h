@@ -88,6 +88,8 @@ struct dpu_hw_intf_ops {
 	void (*enable_timing)(struct dpu_hw_intf *intf,
 			u8 enable);
 
+	void (*enable_dpu_sync_ctrl)(struct dpu_hw_intf *intf, bool enable);
+
 	void (*get_status)(struct dpu_hw_intf *intf,
 			struct dpu_hw_intf_status *status);
 
@@ -131,5 +133,7 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 				     const struct dpu_intf_cfg *cfg,
 				     void __iomem *addr,
 				     const struct dpu_mdss_version *mdss_rev);
+
+void dpu_hw_intf_log_state(struct dpu_hw_intf *intf, const char *stage);
 
 #endif /*_DPU_HW_INTF_H */

@@ -23,6 +23,7 @@ properties:
       - awinic,aw88261
       - awinic,aw88395
       - awinic,aw88399
+      - awinic,aw88461
 
   reg:
     maxItems: 1
@@ -52,6 +53,17 @@ properties:
       Flag bit used to keep the phase synchronized in the case of multiple PA
     $ref: /schemas/types.yaml#/definitions/flag
 
+  awinic,maximum-volume:
+    description: |
+      Board limit for the AW88461 playback volume control. Zero selects
+      maximum attenuation, 1023 selects the profile gain. Each step removes
+      one hardware attenuation unit (approximately 0.094 dB). This limit
+      reduces gain relative to the tuning profile when speaker protection
+      is unavailable.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 1023
+    default: 1023
+
 required:
   - compatible
   - reg
@@ -60,6 +72,16 @@ required:
 
 allOf:
   - $ref: dai-common.yaml#
+  - if:
+      properties:
+        compatible:
+          const: awinic,aw88461
+    then:
+      required:
+        - reset-gpios
+        - firmware-name
+      properties:
+        awinic,sync-flag: false
   - if:
       properties:
         compatible:

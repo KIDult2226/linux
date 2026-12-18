@@ -79,6 +79,16 @@ properties:
     $ref: /schemas/types.yaml#/definitions/string
     description: User visible long sound card name
 
+  widgets:
+    $ref: /schemas/types.yaml#/definitions/non-unique-string-array
+    description: |
+      Board sound widgets as pairs of widget type and board-specific name.
+      The common Qualcomm card parser registers these before audio routes.
+
+  pin-switches:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description: Board widget names for which to create DAPM pin switches.
+
 patternProperties:
   ".*-dai-link$":
     description:

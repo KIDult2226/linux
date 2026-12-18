@@ -80,7 +80,12 @@ void dpu_encoder_setup_misr(const struct drm_encoder *drm_encoder);
 
 int dpu_encoder_get_crc(const struct drm_encoder *drm_enc, u32 *crcs, int pos);
 
+void dpu_encoder_phys_vid_start_video_engines(void);
+
+bool dpu_encoder_is_dsc_merge(struct drm_encoder *drm_enc);
+bool dpu_encoder_all_phys_enabled(struct drm_encoder *drm_enc);
 bool dpu_encoder_use_dsc_merge(struct drm_encoder *drm_enc);
+bool dpu_encoder_can_use_quad_pipe(struct drm_encoder *drm_enc);
 
 void dpu_encoder_update_topology(struct drm_encoder *drm_enc,
 				 struct msm_display_topology *topology,

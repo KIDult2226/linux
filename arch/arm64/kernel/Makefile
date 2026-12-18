@@ -90,3 +90,9 @@ endif
 
 # for cleaning
 subdir- += vdso vdso32
+
+obj-$(CONFIG_Y900_ACM_DIAG_DTB) += y900_acm_dtb.o
+
+# y900_acm_dtb.S .incbin-s the board DTB; without this dependency a rebuilt
+# DTB never makes it into the kernel (kbuild only tracks the .S itself).
+$(obj)/y900_acm_dtb.o: $(objtree)/arch/arm64/boot/dts/qcom/sm8750-lenovo-y900-acm.dtb

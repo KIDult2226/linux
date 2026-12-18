@@ -1,0 +1,414 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# y900-npu-activate - root gate for the TB522FU on-demand CDSP compute path.
+#
+# This is the only privileged step of the daily NPU workflow. It does not run
+# the workload, does not start a daemon and never writes a boot-time unit. It
+# either re-applies the existing one-shot CDSP activation for *this boot* and
+# grants the named user read/write on the single non-secure fastrpc node, or it
+# removes that grant again.
+#
+# The activation itself is delegated to the already provisioned, root-owned
+# bundle /var/lib/tb522fu/npu-loom7/cdsp-session.sh. That script is the one that
+# owns the DT/CDSP safeguards (module hash list, 20-file firmware hash list,
+# "status disabled", no firmware-name, no pre-existing device, kernel vermagic).
+# Nothing here rebuilds, patches, relocates or re-implements that bundle, and no
+# code from a user-writable path is ever executed as root.
+#
+#   activate check            kernel-side validation; CDSP stays disabled
+#   activate grant  USER      enable CDSP for this boot if needed, add ACL
+#   activate revoke USER      remove the ACL only; node stays 0600 root:root
+#   activate status [USER]    read-only report
+#   activate user-check USER  read-only target-user policy check
+#   activate verify [opts]    read-only hash check of module, firmware, install
+#
+#   options for verify:
+#     --bundle DIR         default /var/lib/tb522fu/npu-loom7
+#     --firmware DIR       default /usr/lib/firmware/qcom/sm8750/lenovo/tb522fu
+#     --firmware-sha FILE  default $bundle/fw.sha256
+#     --prefix DIR         default /usr/local/lib/y900-npu
+#     --no-install         do not look at the installed-artifact manifest
+#
+# Exit codes:
+#   0 ok   2 usage   10 wrong board/kernel/arch
+#   11 check/grant/revoke not run as root
+#   12 target user is not an ordinary local user
+#   13 CDSP is in a state that needs a reboot, not another activation
+#   14 module/firmware bundle incomplete or hash drift
+#   15 installed artifact manifest drift
+#   16 no /dev/fastrpc-cdsp after the bundle reported success
+#   18 the bundle check/enable step failed
+#   19 ACL grant/revoke could not be verified, or node metadata changed
+#
+# Rollback: `activate revoke USER`; the per-boot DT change itself is reverted by
+# a plain reboot (the activation module has no exit path on purpose).
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+export LC_ALL=C
+
+EXPECT_BOARD=lenovo-tb522fu
+EXPECT_KERNEL=@EXPECT_KERNEL@
+BOARD_FILE=/etc/tb522fu/board
+BUNDLE=@BUNDLE@
+FW=/usr/lib/firmware/qcom/sm8750/lenovo/tb522fu
+PREFIX=/usr/local/lib/y900-npu
+NODE=/dev/fastrpc-cdsp
+SYS_RPROC=/sys/class/remoteproc
+
+# Board-installed one-shot module, taken from the real bundle evidence
+# (R/npu/board-installed/modules.sha256). It is not the stale local
+# R/npu/board build, and the pin is never relaxed.
+MODULE_PIN=@MODULE_PIN@
+# The same pinned payload as install-board.sh: board build output
+# fastrpc-src/src/.libs/libcdsprpc.so.1.0.0, installed under its SONAME and
+# the bare name htp-check dlopens.
+LIB_PIN=2405cdb2ab080765763af2d3c75a97cf932e091dfa1bb8b6855dd4b11ed6dc39
+
+usage() {
+	sed -n '4,45p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+die() { local c=$1; shift; printf 'y900-npu-activate: %s\n' "$*" >&2; exit "$c"; }
+say() { printf '%s\n' "$*"; }
+
+resolve_user() {
+	local name=$1 ent uid
+	[[ $name =~ ^[a-z_][a-z0-9_.-]{0,31}$ ]] || return 1
+	[[ $name != root ]] || return 1
+	ent=$(getent passwd "$name") || return 1
+	uid=${ent#*:*:}
+	uid=${uid%%:*}
+	[[ $uid =~ ^[0-9]+$ ]] || return 1
+	(( uid >= 1000 && uid != 65534 )) || return 1
+	printf '%s\n' "$uid"
+}
+
+cdsp_state() {
+	local d
+	for d in "$SYS_RPROC"/*; do
+		[[ -e $d/name ]] || continue
+		[[ $(cat "$d/name" 2>/dev/null) == cdsp ]] && { cat "$d/state" 2>/dev/null; return 0; }
+	done
+	return 1
+}
+
+activation_module_loaded() {
+	grep -q '^tb522fu_cdsp_enable ' /proc/modules 2>/dev/null
+}
+
+acl_has_user() {
+	getfacl -cp -- "$NODE" 2>/dev/null | grep -qx "user:$1:rw-"
+}
+
+node_meta() {
+	stat -c '%a %u %g' -- "$NODE" 2>/dev/null || echo 'absent'
+}
+
+# getfacl -cp prints "user::rw-", "group::---", "mask::rw-", "other::---".
+acl_perm() {
+	getfacl -cp -- "$NODE" 2>/dev/null | awk -F: -v k="$1" '$1==k && $2=="" {print $3; exit}'
+}
+
+check_board() {
+	[[ $(cat "$BOARD_FILE" 2>/dev/null) == "$EXPECT_BOARD" ]] || die 10 "not a $EXPECT_BOARD board"
+}
+
+check_host() {
+	check_board
+	[[ $(uname -m) == aarch64 ]] || die 10 "not aarch64"
+	[[ $(uname -r) == "$EXPECT_KERNEL" ]] || die 10 "kernel is $(uname -r), expected $EXPECT_KERNEL"
+}
+
+check_bundle() {
+	local got bad n
+	[[ -d $BUNDLE && $(stat -c '%u:%a' -- "$BUNDLE") == 0:700 ]] || \
+		die 14 "root-owned bundle missing or mode changed: $BUNDLE (expected 0:700)"
+	# Provisioned as 0600, not executable. It is invoked explicitly with
+	# /usr/bin/bash below; do not chmod it.
+	[[ -f $BUNDLE/cdsp-session.sh && -r $BUNDLE/cdsp-session.sh && \
+		! -L $BUNDLE/cdsp-session.sh ]] || \
+		die 14 "$BUNDLE/cdsp-session.sh is missing, unreadable, or a symlink"
+	[[ $(stat -c '%u' -- "$BUNDLE/cdsp-session.sh") == 0 ]] || \
+		die 14 "$BUNDLE/cdsp-session.sh is not owned by root"
+	(( (0$(stat -c '%a' -- "$BUNDLE/cdsp-session.sh") & 06022) == 0 )) || \
+		die 14 "$BUNDLE/cdsp-session.sh has unsafe permission bits"
+	[[ -f $BUNDLE/tb522fu-cdsp-enable.ko ]] || die 14 "missing one-shot module"
+	[[ -f $BUNDLE/modules.sha256 && -f $BUNDLE/fw.sha256 ]] || die 14 "missing bundle hash lists"
+	got=$(sha256sum -- "$BUNDLE/tb522fu-cdsp-enable.ko" | cut -d' ' -f1)
+	[[ $got == "$MODULE_PIN" ]] || die 14 "module hash drift: $got"
+	[[ -d $FW ]] || die 14 "firmware directory missing: $FW"
+	n=$(wc -l < "$BUNDLE/fw.sha256")
+	(( n == 20 )) || die 14 "fw.sha256 has $n entries, expected 20"
+	bad=$(find "$FW" -maxdepth 1 -name 'cdsp*' \( ! -user root -o -perm /022 -o -type l \) -print -quit)
+	[[ -z $bad ]] || die 14 "unsafe firmware file: $bad"
+	( cd "$FW" && sha256sum --strict --quiet -c "$BUNDLE/fw.sha256" ) || \
+		die 14 "firmware hash mismatch under $FW"
+}
+
+# Runs the bundle's own "insmod without confirm" validation. The module's
+# __init performs every DT/firmware check and then returns -ECANCELED, so the
+# module is not left loaded and the tree is not changed.
+do_check_kernel() {
+	local st
+	check_host
+	check_bundle
+	st=$(cdsp_state) || st=absent
+	if [[ $st == running ]]; then
+		say "cdsp is already running (this boot); nothing to validate"
+		return 0
+	fi
+	[[ $st == absent ]] || die 13 "cdsp state is '$st'; reboot before validating"
+	activation_module_loaded && die 13 "activation module is already loaded but cdsp is absent; reboot"
+	[[ ! -e $NODE ]] || die 13 "$NODE exists without a running cdsp; reboot"
+	[[ -d /sys/module/fastrpc ]] || \
+		die 14 "fastrpc is not loaded; start tb522fu-hexagonrpcd.service first"
+	[[ -c /dev/fastrpc-adsp-secure ]] || \
+		die 14 "/dev/fastrpc-adsp-secure is missing; the fastrpc/SSC setup is incomplete"
+	[[ -L /sys/bus/platform/devices/15000000.iommu/driver ]] || \
+		die 14 "the apps SMMU driver is not bound at 15000000.iommu"
+	( cd "$BUNDLE" && /usr/bin/bash ./cdsp-session.sh check ) || \
+		die 18 "bundle kernel-side check failed"
+	say "kernel-side validation passed; CDSP is still disabled and no module is loaded"
+}
+
+do_grant() {
+	local user=$1 uid st before
+	uid=$(resolve_user "$user") || die 12 "target '$user' is not an ordinary local user"
+	check_host
+	# Always prove the known-good bundle before granting, including when the
+	# DSP is already up from an earlier activation this boot.
+	check_bundle
+
+	st=$(cdsp_state) || st=absent
+	if [[ $st == absent ]]; then
+		if activation_module_loaded; then
+			die 13 "activation module is already loaded but CDSP is absent; reboot to reset"
+		fi
+		[[ ! -e $NODE ]] || die 13 "$NODE exists without a running cdsp remoteproc; reboot"
+		# Same prerequisites cdsp-session.sh asserts; checked first so the
+		# failure names the service to fix instead of a bare insmod error.
+		[[ -d /sys/module/fastrpc ]] || \
+			die 14 "fastrpc is not loaded; start tb522fu-hexagonrpcd.service (it modprobes it) first"
+		[[ -c /dev/fastrpc-adsp-secure ]] || \
+			die 14 "/dev/fastrpc-adsp-secure is missing; the fastrpc/SSC setup is incomplete"
+		[[ -L /sys/bus/platform/devices/15000000.iommu/driver ]] || \
+			die 14 "the apps SMMU driver is not bound at 15000000.iommu"
+		say "enabling CDSP for this boot via $BUNDLE/cdsp-session.sh"
+		( cd "$BUNDLE" && /usr/bin/bash ./cdsp-session.sh enable ) || \
+			die 18 "cdsp-session.sh enable failed; if the module loaded, reboot before retrying"
+		st=$(cdsp_state) || st=absent
+	fi
+	[[ $st == running ]] || die 13 "cdsp state is '$st'; reboot instead of retrying"
+	[[ -c $NODE ]] || die 16 "no char device $NODE after a successful enable"
+
+	before=$(node_meta)
+	if [[ $before == '600 0 0' ]]; then
+		setfacl -m "u:$user:rw" -- "$NODE" || die 19 "setfacl failed on $NODE"
+	elif [[ $before == '660 0 0' ]]; then
+		# Idempotent re-run: only accept the mask change if it is our entry.
+		acl_has_user "$user" || die 19 "$NODE already has a different ACL; not touching it"
+	else
+		die 19 "refusing to ACL $NODE with unexpected metadata '$before'"
+	fi
+	acl_has_user "$user" || die 19 "ACL read-back did not show user:$user:rw-"
+	# A named rw entry raises the ACL mask, and the mask is the file's group
+	# permission field: 0600 becomes 0660. Owner, group owner and the base
+	# user/group/other entries must all stay exactly as they were.
+	[[ $(stat -c '%u %g' -- "$NODE") == '0 0' ]] || die 19 "$NODE owner/group changed"
+	[[ $(stat -c '%a' -- "$NODE") == 660 ]] || \
+		die 19 "unexpected ACL mask: mode is $(stat -c '%a' -- "$NODE"), expected 660"
+	[[ $(acl_perm user) == 'rw-' && $(acl_perm mask) == 'rw-' ]] || die 19 "base user/mask ACL is not rw-"
+	[[ $(acl_perm group) == '---' && $(acl_perm other) == '---' ]] || die 19 "base group/other ACL changed"
+	say "cdsp       : running (this boot only)"
+	say "node       : $NODE root:root, +ACL u:$user:rw (stat mode 0660 while granted)"
+	say "run        : y900-npu run"
+	say "revoke     : systemctl start y900-npu-revoke@$user.service"
+}
+
+do_revoke() {
+	local user=$1 before
+	resolve_user "$user" >/dev/null || die 12 "target '$user' is not an ordinary local user"
+	# Revocation must still work after a kernel update, when the one-shot
+	# activation could no longer be loaded.
+	check_board
+	[[ -c $NODE ]] || { say "no $NODE on this boot; nothing to revoke"; return 0; }
+	before=$(node_meta)
+	[[ $before == '600 0 0' || $before == '660 0 0' ]] || \
+		die 19 "$NODE metadata is '$before'; refusing to touch it"
+	if acl_has_user "$user"; then
+		[[ $before == '660 0 0' ]] || die 19 "$NODE has an ACL entry but mode is '$before'; not touching it"
+		setfacl -x "u:$user" -- "$NODE" || die 19 "setfacl -x failed on $NODE"
+	fi
+	acl_has_user "$user" && die 19 "ACL for $user is still present after revoke"
+	[[ $(node_meta) == '600 0 0' ]] || die 19 "after revoke $NODE is $(node_meta), expected 600 0 0"
+	say "revoked ACL for $user; $NODE is 0600 root:root again"
+}
+
+do_status() {
+	local user=${1-} st node
+	say "board      : $(cat "$BOARD_FILE" 2>/dev/null || echo unknown)"
+	say "kernel     : $(uname -r) / $(uname -m)"
+	if st=$(cdsp_state); then say "cdsp       : $st"; else say "cdsp       : absent (device tree disabled)"; fi
+	say "module     : $(activation_module_loaded && echo loaded || echo not-loaded)"
+	if [[ -e $NODE ]]; then
+		node=$(node_meta)
+		say "node       : $NODE $node"
+		if [[ -n $user ]]; then
+			say "acl $user : $(acl_has_user "$user" && echo rw || echo none)"
+		else
+			say "acl        : $(getfacl -cp -- "$NODE" 2>/dev/null | awk -F: '$1=="user" && $2!="" {printf "%s=%s ", $2, $3}')"
+		fi
+	else
+		say "node       : absent"
+	fi
+	if [[ -d $BUNDLE ]]; then
+		say "bundle     : $(stat -c '%u:%a' -- "$BUNDLE")"
+		if [[ -f $BUNDLE/tb522fu-cdsp-enable.ko ]]; then
+			if [[ ! -r $BUNDLE/tb522fu-cdsp-enable.ko ]]; then
+				say "module pin : unreadable (root required)"
+			elif [[ $(sha256sum -- "$BUNDLE/tb522fu-cdsp-enable.ko" | cut -d' ' -f1) == "$MODULE_PIN" ]]; then
+				say "module pin : ok"
+			else
+				say "module pin : DRIFT"
+			fi
+		fi
+	else
+		say "bundle     : absent ($BUNDLE)"
+	fi
+	if [[ -f $PREFIX/artifacts/lib/libcdsprpc.so ]]; then
+		if [[ ! -r $PREFIX/artifacts/lib/libcdsprpc.so || \
+			! -r $PREFIX/artifacts/lib/libcdsprpc.so.1 ]]; then
+			say "libraries  : unreadable"
+		elif [[ $(sha256sum -- "$PREFIX/artifacts/lib/libcdsprpc.so" | cut -d' ' -f1) == "$LIB_PIN" && \
+			$(sha256sum -- "$PREFIX/artifacts/lib/libcdsprpc.so.1" | cut -d' ' -f1) == "$LIB_PIN" ]]; then
+			say "libraries  : libcdsprpc ok"
+		else
+			say "libraries  : DRIFT"
+		fi
+	fi
+	if [[ -d $FW && -f $BUNDLE/fw.sha256 ]]; then
+		if [[ ! -r $FW/cdsp.mdt || ! -r $BUNDLE/fw.sha256 ]]; then
+			say "firmware   : unreadable (root required)"
+		elif ( cd "$FW" && sha256sum --strict --quiet -c "$BUNDLE/fw.sha256" ) >/dev/null 2>&1; then
+			say "firmware   : 20/20 ok"
+		else
+			say "firmware   : MISMATCH"
+		fi
+	fi
+	return 0
+}
+
+do_verify() {
+	local bundle=$BUNDLE fw=$FW fwsha= prefix=$PREFIX check_install=1 got n bad
+	while (($#)); do
+		case $1 in
+		--bundle) bundle=${2-}; shift 2 ;;
+		--firmware) fw=${2-}; shift 2 ;;
+		--firmware-sha) fwsha=${2-}; shift 2 ;;
+		--prefix) prefix=${2-}; shift 2 ;;
+		--no-install) check_install=0; shift ;;
+		-h|--help) usage; exit 0 ;;
+		*) die 2 "unknown verify argument: $1" ;;
+		esac
+	done
+	[[ -n $fwsha ]] || fwsha=$bundle/fw.sha256
+	[[ -f $bundle/tb522fu-cdsp-enable.ko ]] || die 14 "missing $bundle/tb522fu-cdsp-enable.ko"
+	[[ -r $bundle/tb522fu-cdsp-enable.ko ]] || \
+		die 14 "module is not readable by $(id -un); run this verify as root"
+	got=$(sha256sum -- "$bundle/tb522fu-cdsp-enable.ko" | cut -d' ' -f1)
+	[[ $got == "$MODULE_PIN" ]] || die 14 "module hash drift: $got"
+	say "module     : ok ($MODULE_PIN)"
+	[[ -d $fw ]] || die 14 "missing firmware directory $fw"
+	[[ -r $fw/cdsp.mdt ]] || \
+		die 14 "firmware is not readable by $(id -un); run this verify as root"
+	fwsha=$(readlink -f -- "$fwsha")
+	[[ -f $fwsha ]] || die 14 "missing firmware hash list $fwsha"
+	n=$(wc -l < "$fwsha")
+	(( n == 20 )) || die 14 "firmware hash list has $n entries, expected 20"
+	( cd "$fw" && sha256sum --strict --quiet -c "$fwsha" ) || die 14 "firmware hash mismatch under $fw"
+	if (( EUID == 0 )); then
+		bad=$(find "$fw" -maxdepth 1 -name 'cdsp*' \( ! -user root -o -perm /022 -o -type l \) -print -quit)
+		[[ -z $bad ]] || die 14 "unsafe firmware file: $bad"
+	fi
+	say "firmware   : ok (20 files)"
+	if (( check_install )); then
+		if [[ -f $prefix/INSTALLED.sha256 ]]; then
+			( cd / && sha256sum --strict --quiet -c "$prefix/INSTALLED.sha256" ) || \
+				die 15 "installed artifact manifest drift under $prefix"
+			if grep -q 'artifacts/lib/libcdsprpc\.so' "$prefix/INSTALLED.sha256"; then
+				local lib got
+				for lib in libcdsprpc.so libcdsprpc.so.1; do
+					[[ -f $prefix/artifacts/lib/$lib ]] || \
+						die 15 "missing installed library $prefix/artifacts/lib/$lib"
+					got=$(sha256sum -- "$prefix/artifacts/lib/$lib" | cut -d' ' -f1)
+					[[ $got == "$LIB_PIN" ]] || die 15 "library pin drift: $lib"
+				done
+				say "install    : ok ($prefix, libcdsprpc pinned)"
+			else
+				say "install    : ok ($prefix; legacy manifest without libraries)"
+			fi
+		else
+			say "install    : manifest absent ($prefix not installed)"
+		fi
+	fi
+}
+
+main() {
+	local verb=${1-}
+	[[ -n $verb ]] || { usage >&2; exit 2; }
+	shift || true
+	case $verb in
+	-h|--help|help) usage; exit 0 ;;
+	check)
+		(( EUID == 0 )) || die 11 "run as root: sudo /usr/local/libexec/y900-npu/activate check"
+		(($# == 0)) || die 2 "check takes no arguments"
+		do_check_kernel
+		;;
+	grant|revoke)
+		if (( EUID != 0 )); then
+			if [[ $verb == grant ]]; then
+				die 11 "run as root: systemctl start y900-npu-activate@USER.service (or pkexec)"
+			fi
+			die 11 "run as root: systemctl start y900-npu-revoke@USER.service (or pkexec)"
+		fi
+		local user=
+		while (($#)); do
+			case $1 in
+			--user) user=${2-}; shift 2 ;;
+			-h|--help) usage; exit 0 ;;
+			-*) die 2 "unknown option: $1" ;;
+			*) [[ -z $user ]] || die 2 "only one target user"; user=$1; shift ;;
+			esac
+		done
+		[[ -n $user ]] || user=${SUDO_USER:-}
+		[[ -n $user ]] || die 12 "no target user given"
+		if [[ $verb == grant ]]; then do_grant "$user"; else do_revoke "$user"; fi
+		;;
+	status)
+		local user=
+		while (($#)); do
+			case $1 in
+			--user) user=${2-}; shift 2 ;;
+			-h|--help) usage; exit 0 ;;
+			-*) die 2 "unknown option: $1" ;;
+			*) [[ -z $user ]] || die 2 "only one target user"; user=$1; shift ;;
+			esac
+		done
+		do_status "$user"
+		;;
+	user-check)
+		(($# == 1)) || die 2 "usage: activate user-check USER"
+		local uid
+		uid=$(resolve_user "$1") || die 12 "'$1' is not an ordinary local user (uid>=1000, not root)"
+		say "target user: $1 uid=$uid"
+		;;
+	verify)
+		do_verify "$@"
+		;;
+	*) die 2 "unknown command: $verb" ;;
+	esac
+}
+
+main "$@"
