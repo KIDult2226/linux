@@ -14,6 +14,33 @@
 >
 > ---
 
+## 总览 / Overview
+
+![Y900 内核与系统摘要](docs/assets/y900/overview.png)
+
+实机：Lenovo Y900 13"（TB522FU / SM8750）· Arch Linux ARM64 · **`7.4.0-rc7-tb522fu-loom10`** · 3840×2560 @120Hz 3× HiDPI · Mesa 27.0.0。
+
+### 一眼看懂有什么改变 / At a glance
+
+| 方面 | 上游原版 | Y900 / loom10 |
+| --- | --- | --- |
+| 基线 | Linux 7.4-rc7（`93204efc`） | 合并 Y900/loom10 补丁集，分支 `y900/loom10` |
+| Android App Freezer | binder 未按 PID 命名空间映射 freezer 信息 | Rust binder PID-ns freezer 修复：Android `use_freezer=true`、`cached_apps_freezer=enabled` |
+| 内存/调度 | 默认配置 | ZRAM 4G LZ4 swap（prio 100）、MGLRU `0x0003`、UCLAMP 编译启用、`vm.swappiness=120` / `page-cluster=0` / `min_free_kbytes=65536` |
+| Y900 硬件 | 无 | TB522FU/SM8750 DT/overlay、NT36536E 双 DSI 面板与触控、Adreno 830、GPUCC/SMMU、QUP/I2C/SPI、UFS/SDCC2、SD |
+| 音频/相机/电源 | 无 | Q6APM/AudioReach + AW88461、CAMSS OV02B10/SC820ACS、`qcom_battmgr` 能量属性、CDSP/NPU |
+| NPU 更新链 | — | `tb522fu-cdsp-enable.ko` 随每次内核构建打包；`prepare-boot-loom10.sh` 写 boot 前安装匹配 release 的 NPU bundle |
+
+### GIF 演示 / Demos
+
+| 功能 | 演示 |
+| --- | --- |
+| ZRAM / MGLRU / 调度参数 | ![ZRAM, MGLRU and VM sysctls](docs/assets/y900/demo-zram-mglru.gif) |
+| Android binder App Freezer（`cached_apps_freezer=enabled` / `freezer_cutoff_adj`） | ![Android binder freezer](docs/assets/y900/demo-binder-freezer.gif) |
+| NPU / CDSP 模块随内核更新与 `y900-npu run` | ![NPU activation and run](docs/assets/y900/demo-npu.gif) |
+
+---
+
 Linux kernel
 ============
 
