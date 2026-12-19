@@ -304,6 +304,9 @@ static int novatek_enable(struct drm_panel *panel)
 			if (ctx->shutdown_pending)
 				return -EIO;
 			y900_dsi_panel_init_begin();
+			/* disable now puts the BOE panel into sleep while rails stay held */
+			mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 105);
 			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 			mipi_dsi_msleep(&dsi_ctx, 20);
 			ret = dsi_ctx.accum_err;
@@ -386,10 +389,9 @@ static int novatek_disable(struct drm_panel *panel)
 	if (novatek_retains_power(ctx)) {
 		if (novatek_rails_unknown(ctx))
 			return 0;
-		if (ctx->keep_on_ready && !ctx->shutdown_pending)
-			return 0;
 		if (!ctx->power_ready || !novatek_rails_all_held(ctx))
 			return 0;
+		/* Keep rails held, but let the TDDI enter its low-power sleep state. */
 	} else {
 		backlight_disable(ctx->backlight);
 	}
