@@ -2367,37 +2367,24 @@ static int panel_disabling(struct drm_panel_follower *follower)
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data,
 					       panel_follower);
 	unsigned long flags;
+	bool resources_ready;
 
 	spin_lock_irqsave(&ts->lifecycle_lock, flags);
 	ts->panel_on = false;
+	resources_ready = ts->resources_ready;
 	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
 
 	NVT_LOG("panel disabling\n");
 
+	/*
+	 * Arm the TDDI wakeup gesture before panel->disable() sends DCS
+	 * display-off/sleep.  The firmware must still be in active display mode
+	 * to consume host command 0x13; once armed, the following panel sleep
+	 * leaves touch in low-power gesture scan.
+	 */
 	if (ts->event_wq)
 		cancel_work_sync(&ts->resume_work);
 
-	/*
-	 * Quiesce/arm the touch controller in panel_unpreparing() instead:
-	 * DRM calls panel_disabling before panel->disable(), while the BOE
-	 * display-off/sleep sequence is sent in panel->disable().  The TDDI
-	 * only enters low-power gesture mode correctly after that DCS sleep.
-	 */
-	return 0;
-}
-
-static int panel_unpreparing(struct drm_panel_follower *follower)
-{
-	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data,
-					       panel_follower);
-	unsigned long flags;
-	bool resources_ready;
-
-	spin_lock_irqsave(&ts->lifecycle_lock, flags);
-	resources_ready = ts->resources_ready;
-	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
-
-	NVT_LOG("panel unpreparing\n");
 	if (!resources_ready)
 		return 0;
 	return nvt_ts_suspend(&ts->client->dev);
@@ -2406,7 +2393,6 @@ static int panel_unpreparing(struct drm_panel_follower *follower)
 static struct drm_panel_follower_funcs nt36536_panel_follower_funcs = {
 	.panel_enabled = panel_enabled,
 	.panel_disabling = panel_disabling,
-	.panel_unpreparing = panel_unpreparing,
 };
 
 /*
