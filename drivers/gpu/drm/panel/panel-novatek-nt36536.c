@@ -318,9 +318,24 @@ static int novatek_enable(struct drm_panel *panel)
 	if (ctx->keep_on_ready) {
 		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 		mipi_dsi_msleep(&dsi_ctx, 105);
+		if (ctx->desc->is_dual_dsi) {
+			struct mipi_dsi_multi_context slave_ctx = { .dsi = ctx->dsi[0] };
+
+			mipi_dsi_dcs_exit_sleep_mode_multi(&slave_ctx);
+			mipi_dsi_msleep(&slave_ctx, 105);
+			dev_info(panel->dev, "DISPLAY_LINK slave exit-sleep ret=%d\n",
+				 slave_ctx.accum_err);
+		}
 	}
 
 	ret = ctx->desc->init_sequence(&dsi_ctx);
+	if (ctx->keep_on_ready && ctx->desc->is_dual_dsi) {
+		struct mipi_dsi_multi_context slave_ctx = { .dsi = ctx->dsi[0] };
+		int slave_ret = ctx->desc->init_sequence(&slave_ctx);
+
+		dev_info(panel->dev, "DISPLAY_LINK slave init ret=%d\n",
+			 slave_ret);
+	}
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT init ret=%d\n", ret);
 	if (ret < 0) {
 		dev_err(panel->dev, "Failed to initialize panel: %d\n", ret);
