@@ -465,6 +465,7 @@
 		touchscreen-swapped-x-y;
 
 		novatek,pen-support;
+		novatek,double-tap-wake;
 		novatek,spi-rd-fast-addr = <0>;
 
 		status = "okay";

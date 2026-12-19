@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/input-event-codes.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
 #include <linux/of.h>
@@ -863,6 +864,27 @@ Description:
 return:
 	n.a.
 *******************************************************/
+#define NVT_GESTURE_PROTOCOL 30
+#define NVT_GESTURE_DOUBLE_CLICK 15
+
+static void nvt_report_wakeup_gesture(uint8_t input_id, const uint8_t *point_data)
+{
+	uint8_t gesture = input_id;
+
+	if (input_id == NVT_GESTURE_PROTOCOL && point_data[2] == 1)
+		gesture = point_data[3];
+	if (gesture != NVT_GESTURE_DOUBLE_CLICK) {
+		NVT_LOG("unhandled wakeup gesture id %u\n", gesture);
+		return;
+	}
+
+	NVT_LOG("wakeup gesture: double click\n");
+	input_report_key(ts->input_dev, KEY_WAKEUP, 1);
+	input_sync(ts->input_dev);
+	input_report_key(ts->input_dev, KEY_WAKEUP, 0);
+	input_sync(ts->input_dev);
+}
+
 static irqreturn_t nvt_ts_work_func(int irq, void *data)
 {
 	int32_t ret = -1;
@@ -939,6 +961,16 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	if (ts->reports_lost) {
 		ts->reports_lost = false;
 		ts->resumed_reports++;
+	}
+
+	if (!READ_ONCE(ts->touch_awake)) {
+		if (READ_ONCE(ts->db_wakeup)) {
+			pm_wakeup_event(&ts->client->dev, 5000);
+			nvt_report_wakeup_gesture((uint8_t)(point_data[1] >> 3),
+						  point_data);
+		}
+		mutex_unlock(&ts->lock);
+		return IRQ_HANDLED;
 	}
 
 	finger_cnt = 0;
@@ -1417,9 +1449,41 @@ static ssize_t report_stats_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(report_stats);
 
+static ssize_t double_tap_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct nvt_ts_data *d = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(d->db_wakeup) ? 1 : 0);
+}
+
+static ssize_t double_tap_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct nvt_ts_data *d = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	mutex_lock(&d->lock);
+	if (enable != d->db_wakeup) {
+		WRITE_ONCE(d->db_wakeup, enable);
+		device_init_wakeup(&d->client->dev, enable);
+	}
+	mutex_unlock(&d->lock);
+
+	return count;
+}
+static DEVICE_ATTR_RW(double_tap);
+
 static struct attribute *nvt_ts_attrs[] = {
 	&dev_attr_pen_scan.attr,
 	&dev_attr_report_stats.attr,
+	&dev_attr_double_tap.attr,
 	NULL
 };
 
@@ -1428,6 +1492,8 @@ static umode_t nvt_ts_attr_is_visible(struct kobject *kobj,
 {
 	struct nvt_ts_data *ts_core = dev_get_drvdata(kobj_to_dev(kobj));
 
+	if (attr == &dev_attr_double_tap.attr)
+		return attr->mode;
 	return ts_core && ts_core->pen_input_dev ? attr->mode : 0;
 }
 
@@ -1710,7 +1776,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	ts->input_dev->keybit[BIT_WORD(BTN_TOUCH)] = BIT_MASK(BTN_TOUCH);
 	ts->input_dev->propbit[0] = BIT(INPUT_PROP_DIRECT);
 
-	ts->db_wakeup = 0;
+	ts->db_wakeup = device_property_read_bool(&ts->client->dev,
+						  "novatek,double-tap-wake");
+	if (ts->db_wakeup)
+		device_init_wakeup(&ts->client->dev, true);
+	input_set_capability(ts->input_dev, EV_KEY, KEY_WAKEUP);
 	ts->fw_ver = 0;
 	ts->x_num = 0;
 	ts->y_num = 0;
@@ -2016,15 +2086,12 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	if (ts->db_wakeup) {
 		/*---write command to enter "wakeup gesture mode"---*/
-		/*DoubleClick wakeup CMD was sent by display to meet timing*/
-		/*
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x13;
-		CTP_SPI_WRITE(ts->client, buf, 2);
-		*/
-		enable_irq_wake(ts->client->irq);
-
-		NVT_LOG("Enabled touch wakeup gesture\n");
+		if (CTP_SPI_WRITE(ts->client, buf, 2) < 0)
+			NVT_ERR("failed to enable touch wakeup gesture\n");
+		else
+			NVT_LOG("Enabled touch wakeup gesture\n");
 	} else {
 		/*---write command to enter "deep sleep mode"---*/
 		buf[0] = EVENT_MAP_HOST_CMD;
