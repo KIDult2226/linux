@@ -44,6 +44,8 @@ make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/npu" modu
 install -Dm644 y900/npu/tb522fu-cdsp-enable.ko "$lib/extra/tb522fu-cdsp-enable.ko"
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/iris" modules
 install -Dm644 y900/iris/tb522fu-iris-enable.ko "$lib/extra/tb522fu-iris-enable.ko"
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/gaze" modules
+install -Dm644 y900/gaze/tb522fu_gaze.ko "$lib/extra/tb522fu_gaze.ko"
 
 # Optional TB522FU stock audio modules. Proprietary SP bank/RE blobs are
 # private inputs and are not stored in this public tree. In-tree aw88461 and
@@ -80,6 +82,7 @@ cp y900/npu/tb522fu-cdsp-enable.ko "$OUT/"
 llvm-objcopy --dump-section .note.gnu.build-id="$OUT/tb522fu-cdsp-enable.note" y900/npu/tb522fu-cdsp-enable.ko
 cp y900/iris/tb522fu-iris-enable.ko "$OUT/"
 llvm-objcopy --dump-section .note.gnu.build-id="$OUT/tb522fu-iris-enable.note" y900/iris/tb522fu-iris-enable.ko
+cp y900/gaze/tb522fu_gaze.ko "$OUT/"
 cp y900/npu/cdsp-session.sh y900/npu/fw.sha256 y900/npu/activate \
 	y900/npu/activate.template y900/npu/install-npu-bundle.sh "$OUT/"
 cp y900/iris/activate.sh "$OUT/activate-iris.sh"
@@ -89,7 +92,7 @@ cp y900/pm3/y900-pm3-read-pon y900/pm3/y900-pm3-pon.service "$OUT/"
 ( cd "$OUT"; sha256sum Image Image.gz .config initramfs.cpio.gz modules.tar.gz \
 	Module.symvers System.map sm8750-lenovo-y900-acm.dtb \
 	tb522fu-cdsp-enable.ko tb522fu-cdsp-enable.note \
-	tb522fu-iris-enable.ko tb522fu-iris-enable.note \
+	tb522fu-iris-enable.ko tb522fu-iris-enable.note tb522fu_gaze.ko \
 	cdsp-session.sh fw.sha256 activate activate.template install-npu-bundle.sh \
 	activate-iris.sh tb522fu-iris-loom10.service tb522fu-camera-loom10.service \
 	y900-pm3-read-pon y900-pm3-pon.service > SHA256SUMS; ls -lh; sha256sum -c SHA256SUMS )
