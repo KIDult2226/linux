@@ -300,12 +300,25 @@ static int novatek_enable(struct drm_panel *panel)
 				"Panel supplies are not ready; refusing DCS init\n");
 			return -EIO;
 		}
-		/*
-		 * disable() now puts the BOE panel into DCS sleep while rails stay
-		 * held, so wake must replay the full init sequence and PPS.  Merely
-		 * sending exit-sleep + display-on leaves the physical panel blank
-		 * (DSC/register state was lost in sleep).
-		 */
+		if (ctx->keep_on_ready) {
+			if (ctx->shutdown_pending)
+				return -EIO;
+			/*
+			 * The panel is in DCS sleep.  Exit sleep first so the
+			 * following full init register writes are accepted, then
+			 * fall through to init_sequence + PPS/compression.
+			 */
+			y900_dsi_panel_init_begin();
+			mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 105);
+			ret = dsi_ctx.accum_err;
+			y900_dsi_panel_init_end();
+			if (ret < 0) {
+				ctx->retention_failed = true;
+				ctx->retention_err = ret;
+				return ret;
+			}
+		}
 		if (ctx->shutdown_pending)
 			return -EIO;
 	}
