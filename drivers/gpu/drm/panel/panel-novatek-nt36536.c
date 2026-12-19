@@ -300,20 +300,6 @@ static int novatek_enable(struct drm_panel *panel)
 				"Panel supplies are not ready; refusing DCS init\n");
 			return -EIO;
 		}
-		if (ctx->keep_on_ready) {
-			if (ctx->shutdown_pending)
-				return -EIO;
-			y900_dsi_panel_init_begin();
-			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 20);
-			ret = dsi_ctx.accum_err;
-			y900_dsi_panel_init_end();
-			if (ret < 0) {
-				ctx->retention_failed = true;
-				ctx->retention_err = ret;
-			}
-			return ret;
-		}
 		if (ctx->shutdown_pending)
 			return -EIO;
 	}
@@ -322,6 +308,17 @@ static int novatek_enable(struct drm_panel *panel)
 		"DISPLAY_OUTPUT enable prepared=%d enabled=%d flags=%#lx\n",
 		panel->prepared, panel->enabled, dsi->mode_flags);
 	y900_dsi_panel_init_begin();
+
+	/*
+	 * On wake from retained-panel DCS sleep, exit sleep before replaying
+	 * the BOE init register writes and PPS.  Keep all DCS commands in the
+	 * same init transaction so the DSI video engine cannot start between
+	 * exit-sleep and PPS.
+	 */
+	if (ctx->keep_on_ready) {
+		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+		mipi_dsi_msleep(&dsi_ctx, 105);
+	}
 
 	ret = ctx->desc->init_sequence(&dsi_ctx);
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT init ret=%d\n", ret);
@@ -386,10 +383,9 @@ static int novatek_disable(struct drm_panel *panel)
 	if (novatek_retains_power(ctx)) {
 		if (novatek_rails_unknown(ctx))
 			return 0;
-		if (ctx->keep_on_ready && !ctx->shutdown_pending)
-			return 0;
 		if (!ctx->power_ready || !novatek_rails_all_held(ctx))
 			return 0;
+		/* Keep rails held, but let the TDDI enter its low-power sleep state. */
 	} else {
 		backlight_disable(ctx->backlight);
 	}
