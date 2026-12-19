@@ -300,25 +300,6 @@ static int novatek_enable(struct drm_panel *panel)
 				"Panel supplies are not ready; refusing DCS init\n");
 			return -EIO;
 		}
-		if (ctx->keep_on_ready) {
-			if (ctx->shutdown_pending)
-				return -EIO;
-			/*
-			 * DPMS off only sends DCS display-off (no sleep) while rails
-			 * stay held, so PPS/DSC/register state is preserved.  Wake
-			 * mirrors the hardware power-key path: just display-on.
-			 */
-			y900_dsi_panel_init_begin();
-			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 20);
-			ret = dsi_ctx.accum_err;
-			y900_dsi_panel_init_end();
-			if (ret < 0) {
-				ctx->retention_failed = true;
-				ctx->retention_err = ret;
-			}
-			return ret;
-		}
 		if (ctx->shutdown_pending)
 			return -EIO;
 	}
@@ -327,6 +308,17 @@ static int novatek_enable(struct drm_panel *panel)
 		"DISPLAY_OUTPUT enable prepared=%d enabled=%d flags=%#lx\n",
 		panel->prepared, panel->enabled, dsi->mode_flags);
 	y900_dsi_panel_init_begin();
+
+	/*
+	 * On wake from retained-panel DCS sleep, exit sleep before replaying
+	 * the BOE init register writes and PPS.  Keep all DCS commands in the
+	 * same init transaction so the DSI video engine cannot start between
+	 * exit-sleep and PPS.
+	 */
+	if (ctx->keep_on_ready) {
+		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+		mipi_dsi_msleep(&dsi_ctx, 105);
+	}
 
 	ret = ctx->desc->init_sequence(&dsi_ctx);
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT init ret=%d\n", ret);
@@ -344,6 +336,14 @@ static int novatek_enable(struct drm_panel *panel)
 		 ctx->dsc.bits_per_pixel, ctx->dsc.bits_per_component);
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
+	if (ctx->keep_on_ready && ctx->desc->is_dual_dsi) {
+		struct mipi_dsi_multi_context slave_ctx = { .dsi = ctx->dsi[0] };
+
+		mipi_dsi_picture_parameter_set_multi(&slave_ctx, &pps);
+		mipi_dsi_compression_mode_multi(&slave_ctx, true);
+		dev_info(panel->dev, "DISPLAY_LINK slave pps err=%d\n",
+			 slave_ctx.accum_err);
+	}
 	mipi_dsi_msleep(&dsi_ctx, 28);
 	ret = dsi_ctx.accum_err;
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT pps ret=%d\n", ret);
@@ -393,19 +393,7 @@ static int novatek_disable(struct drm_panel *panel)
 			return 0;
 		if (!ctx->power_ready || !novatek_rails_all_held(ctx))
 			return 0;
-		if (ctx->keep_on_ready && !ctx->shutdown_pending) {
-			unsigned long mode_flags = dsi->mode_flags;
-
-			/* Preserve DSC/PPS across blank; the TDDI still sees display-off. */
-			dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-			mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 20);
-			dsi->mode_flags = mode_flags;
-			if (dsi_ctx.accum_err)
-				dev_err(dev, "Failed to blank retained panel: %d\n",
-					dsi_ctx.accum_err);
-			return 0;
-		}
+		/* Keep rails held, but let the TDDI enter its low-power sleep state. */
 	} else {
 		backlight_disable(ctx->backlight);
 	}
