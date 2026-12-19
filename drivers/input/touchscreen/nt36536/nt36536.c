@@ -882,29 +882,42 @@ Description:
 return:
 	n.a.
 *******************************************************/
-#define NVT_GESTURE_PROTOCOL 30
-#define NVT_GESTURE_DOUBLE_CLICK 15
-
-static void nvt_report_wakeup_gesture(uint8_t input_id, const uint8_t *point_data)
+static void nvt_soft_double_tap(const uint8_t *point_data)
 {
-	uint8_t gesture = input_id;
+	bool down = false;
+	int i;
 
-	if (input_id == NVT_GESTURE_PROTOCOL && point_data[2] == 1)
-		gesture = point_data[3];
-	if (ts->irq_asleep <= 20)
-		NVT_LOG("asleep frame id=%u raw=%02X %02X %02X %02X %02X %02X %02X %02X gesture=%u\n",
-			input_id, point_data[0], point_data[1], point_data[2],
-			point_data[3], point_data[4], point_data[5], point_data[6],
-			point_data[7], gesture);
-	if (gesture != NVT_GESTURE_DOUBLE_CLICK)
-		return;
+	for (i = 0; i < ts->max_touch_num; i++) {
+		u8 status = point_data[1 + 6 * i] & 0x07;
 
-	ts->wake_gestures++;
-	NVT_LOG("wakeup gesture: double click\n");
-	input_report_key(ts->input_dev, KEY_WAKEUP, 1);
-	input_sync(ts->input_dev);
-	input_report_key(ts->input_dev, KEY_WAKEUP, 0);
-	input_sync(ts->input_dev);
+		if (status == 0x01 || status == 0x02) {
+			down = true;
+			break;
+		}
+	}
+
+	if (down) {
+		if (!ts->soft_tap_active) {
+			unsigned long now = jiffies;
+
+			if (ts->soft_last_down &&
+			    time_before(now, ts->soft_last_down +
+					msecs_to_jiffies(600))) {
+				ts->wake_gestures++;
+				NVT_LOG("software double tap wake\n");
+				input_report_key(ts->input_dev, KEY_WAKEUP, 1);
+				input_sync(ts->input_dev);
+				input_report_key(ts->input_dev, KEY_WAKEUP, 0);
+				input_sync(ts->input_dev);
+				ts->soft_last_down = 0;
+			} else {
+				ts->soft_last_down = now;
+			}
+			ts->soft_tap_active = true;
+		}
+	} else {
+		ts->soft_tap_active = false;
+	}
 }
 
 static irqreturn_t nvt_ts_work_func(int irq, void *data)
@@ -955,8 +968,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		if (READ_ONCE(ts->db_wakeup)) {
 			ts->irq_asleep++;
 			pm_wakeup_event(&ts->client->dev, 5000);
-			nvt_report_wakeup_gesture((uint8_t)(point_data[1] >> 3),
-						  point_data);
+			nvt_soft_double_tap(point_data);
 		}
 		mutex_unlock(&ts->lock);
 		return IRQ_HANDLED;
@@ -2104,6 +2116,8 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	NVT_LOG("suspend start\n");
 	nvt_set_touch_awake_state(ts, false);
+	ts->soft_tap_active = false;
+	ts->soft_last_down = 0;
 
 	if (ts->pen_input_dev_enable && !ts->db_wakeup) {
 		NVT_LOG("if enable pen, will close it\n");
@@ -2111,24 +2125,14 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	}
 
 	if (ts->db_wakeup) {
-		/* Panel has entered DCS sleep; let the TDDI enter low-power gesture mode. */
-		int ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
-
-		if (ret)
-			NVT_ERR("set event page before gesture failed: %d\n", ret);
-		buf[0] = EVENT_MAP_HOST_CMD;
-		buf[1] = 0x13;
-		if (CTP_SPI_WRITE(ts->client, buf, 2) < 0) {
-			NVT_ERR("failed to enable touch wakeup gesture\n");
-		} else {
-			msleep(50);
-			buf[0] = EVENT_MAP_HOST_CMD;
-			buf[1] = 0xFF;
-			buf[2] = 0xFF;
-			if (!CTP_SPI_READ(ts->client, buf, 3))
-				NVT_LOG("gesture hostcmd ack=%02X\n", buf[1]);
-			NVT_LOG("Enabled touch wakeup gesture\n");
-		}
+		/*
+		 * Keep the TDDI scanning in normal touch mode.  The retained BOE
+		 * panel stays powered (keep_panel_on=1), so the driver can detect
+		 * two taps in software and emit KEY_WAKEUP.  This avoids relying
+		 * on the firmware's 0x13 gesture mode, which produces no IRQ with
+		 * the retained panel in this configuration.
+		 */
+		NVT_LOG("Enabled software double-tap wake\n");
 	} else {
 		/*---write command to enter "deep sleep mode"---*/
 		buf[0] = EVENT_MAP_HOST_CMD;
@@ -2275,6 +2279,8 @@ static int32_t nvt_ts_resume(struct device *dev)
 	/* A panel cycle is not evidence of in-stream recovery. */
 	ts->wdt_streak = 0;
 	ts->reports_lost = false;
+	ts->soft_tap_active = false;
+	ts->soft_last_down = 0;
 
 	if (likely(ts->ic_state == NVT_IC_RESUME_IN)) {
 		ts->ic_state = NVT_IC_RESUME_OUT;
@@ -2376,12 +2382,7 @@ static int panel_disabling(struct drm_panel_follower *follower)
 
 	NVT_LOG("panel disabling\n");
 
-	/*
-	 * Arm the TDDI wakeup gesture before panel->disable() sends DCS
-	 * display-off/sleep.  The firmware must still be in active display mode
-	 * to consume host command 0x13; once armed, the following panel sleep
-	 * leaves touch in low-power gesture scan.
-	 */
+	/* Quiesce touch before the panel and DSI stop accepting commands. */
 	if (ts->event_wq)
 		cancel_work_sync(&ts->resume_work);
 
