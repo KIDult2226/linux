@@ -167,6 +167,8 @@ struct nvt_ts_data {
 	u32 firmware_update_count;
 	/* IRQ thread and report_stats_show serialize on lock. */
 	u32 bad_checksum, wdt_frames, wdt_runs, releases, resumed_reports;
+	u32 irq_total, irq_asleep, wake_gestures;
+	bool irq_wake_enabled;
 	u8 wdt_streak;
 	bool reports_lost;
 	uint8_t report_format;

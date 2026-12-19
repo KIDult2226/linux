@@ -87,6 +87,24 @@ void nvt_irq_enable(bool enable)
 	}
 }
 
+static void nvt_set_irq_wake(bool enable)
+{
+	if (!ts || !ts->irq_requested || !device_may_wakeup(&ts->client->dev))
+		return;
+	if (enable) {
+		if (!ts->irq_wake_enabled) {
+			if (enable_irq_wake(ts->client->irq))
+				NVT_ERR("enable_irq_wake failed\n");
+			else
+				ts->irq_wake_enabled = true;
+		}
+	} else if (ts->irq_wake_enabled) {
+		if (!disable_irq_wake(ts->client->irq))
+			NVT_ERR("disable_irq_wake failed\n");
+		ts->irq_wake_enabled = false;
+	}
+}
+
 static inline int32_t spi_read_write(struct spi_device *client, uint8_t *buf, size_t len , NVT_SPI_RW rw)
 {
 	struct spi_message m;
@@ -873,11 +891,15 @@ static void nvt_report_wakeup_gesture(uint8_t input_id, const uint8_t *point_dat
 
 	if (input_id == NVT_GESTURE_PROTOCOL && point_data[2] == 1)
 		gesture = point_data[3];
+	NVT_LOG("asleep frame id=%u raw=%02X %02X %02X %02X %02X %02X %02X %02X gesture=%u\n",
+		input_id, point_data[0], point_data[1], point_data[2], point_data[3],
+		point_data[4], point_data[5], point_data[6], point_data[7], gesture);
 	if (gesture != NVT_GESTURE_DOUBLE_CLICK) {
 		NVT_LOG("unhandled wakeup gesture id %u\n", gesture);
 		return;
 	}
 
+	ts->wake_gestures++;
 	NVT_LOG("wakeup gesture: double click\n");
 	input_report_key(ts->input_dev, KEY_WAKEUP, 1);
 	input_sync(ts->input_dev);
@@ -911,6 +933,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	uint32_t pen_btn2 = 0;
 
 	mutex_lock(&ts->lock);
+	ts->irq_total++;
 
 	if (ts->dev_pm_suspend) {
 		ret = wait_for_completion_timeout(&ts->dev_pm_suspend_completion, msecs_to_jiffies(500));
@@ -926,6 +949,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		nvt_report_gap();
 		pr_err_ratelimited("nt36536: SPI read failed (%d)\n", ret);
 		goto XFER_ERROR;
+	}
+
+	if (!READ_ONCE(ts->touch_awake)) {
+		if (READ_ONCE(ts->db_wakeup)) {
+			ts->irq_asleep++;
+			pm_wakeup_event(&ts->client->dev, 5000);
+			nvt_report_wakeup_gesture((uint8_t)(point_data[1] >> 3),
+						  point_data);
+		}
+		mutex_unlock(&ts->lock);
+		return IRQ_HANDLED;
 	}
 
 	/* Count the vendor >10 threshold once, even during a continuous storm. */
@@ -961,16 +995,6 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	if (ts->reports_lost) {
 		ts->reports_lost = false;
 		ts->resumed_reports++;
-	}
-
-	if (!READ_ONCE(ts->touch_awake)) {
-		if (READ_ONCE(ts->db_wakeup)) {
-			pm_wakeup_event(&ts->client->dev, 5000);
-			nvt_report_wakeup_gesture((uint8_t)(point_data[1] >> 3),
-						  point_data);
-		}
-		mutex_unlock(&ts->lock);
-		return IRQ_HANDLED;
 	}
 
 	finger_cnt = 0;
@@ -1441,9 +1465,10 @@ static ssize_t report_stats_show(struct device *dev,
 	ssize_t len;
 
 	mutex_lock(&d->lock);
-	len = sysfs_emit(buf, "checksum=%u wdt=%u runs=%u releases=%u resumed=%u gap=%u\n",
+	len = sysfs_emit(buf, "checksum=%u wdt=%u runs=%u releases=%u resumed=%u gap=%u irq=%u asleep=%u gesture=%u\n",
 			 d->bad_checksum, d->wdt_frames, d->wdt_runs,
-			 d->releases, d->resumed_reports, d->reports_lost);
+			 d->releases, d->resumed_reports, d->reports_lost,
+			 d->irq_total, d->irq_asleep, d->wake_gestures);
 	mutex_unlock(&d->lock);
 	return len;
 }
@@ -2040,10 +2065,31 @@ Description:
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
+static int nvt_wait_host_cmd_idle(void)
+{
+	uint8_t buf[3] = {0};
+	int i;
+
+	for (i = 0; i < 5; i++) {
+		if (nvt_set_page(ts->mmap->EVENT_BUF_ADDR))
+			return -EIO;
+		buf[0] = EVENT_MAP_HOST_CMD;
+		buf[1] = 0xFF;
+		buf[2] = 0xFF;
+		if (CTP_SPI_READ(ts->client, buf, 3))
+			return -EIO;
+		if (buf[1] == 0x00)
+			return 0;
+		msleep(20);
+	}
+	return -ETIMEDOUT;
+}
+
 static int32_t nvt_ts_suspend(struct device *dev)
 {
 	uint8_t buf[4] = {0};
 	bool was_awake;
+	int ret;
 #if MT_PROTOCOL_B
 	uint32_t i = 0;
 #endif
@@ -2078,27 +2124,40 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	}
 
 	NVT_LOG("suspend start\n");
+	nvt_set_touch_awake_state(ts, false);
 
 	if (ts->pen_input_dev_enable) {
 		NVT_LOG("if enable pen, will close it\n");
 		__nvt_set_pen_state(true);
+		if (ts->db_wakeup && nvt_wait_host_cmd_idle())
+			NVT_ERR("pen disable host command still pending\n");
 	}
 
 	if (ts->db_wakeup) {
 		/*---write command to enter "wakeup gesture mode"---*/
+		ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+		if (ret)
+			NVT_ERR("set event page before gesture failed: %d\n", ret);
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x13;
-		if (CTP_SPI_WRITE(ts->client, buf, 2) < 0)
+		if (CTP_SPI_WRITE(ts->client, buf, 2) < 0) {
 			NVT_ERR("failed to enable touch wakeup gesture\n");
-		else
+		} else {
+			nvt_set_irq_wake(true);
+			msleep(20);
+			buf[0] = EVENT_MAP_HOST_CMD;
+			buf[1] = 0xFF;
+			buf[2] = 0xFF;
+			if (!CTP_SPI_READ(ts->client, buf, 3))
+				NVT_LOG("gesture hostcmd ack=%02X\n", buf[1]);
 			NVT_LOG("Enabled touch wakeup gesture\n");
+		}
 	} else {
 		/*---write command to enter "deep sleep mode"---*/
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x11;
 		CTP_SPI_WRITE(ts->client, buf, 2);
 	}
-	nvt_set_touch_awake_state(ts, false);
 
 	mutex_unlock(&ts->lock);
 
@@ -2154,6 +2213,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 	/* Keep every failure path quiescent before taking the SPI mutex. */
 	if (ts->irq_requested)
 		nvt_irq_enable(false);
+	nvt_set_irq_wake(false);
 #if NVT_TOUCH_ESD_PROTECT
 	if (nvt_esd_check_wq) {
 		cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -2279,9 +2339,9 @@ resume_fail:
 
 static int nvt_pm_suspend(struct device *dev)
 {
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
+	if (ts->db_wakeup) {
 		NVT_LOG("enable touch irq wake\n");
-		enable_irq_wake(ts->client->irq);
+		nvt_set_irq_wake(true);
 	}
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
@@ -2291,9 +2351,9 @@ static int nvt_pm_suspend(struct device *dev)
 
 static int nvt_pm_resume(struct device *dev)
 {
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
+	if (ts->db_wakeup) {
 		NVT_LOG("disable touch irq wake\n");
-		disable_irq_wake(ts->client->irq);
+		nvt_set_irq_wake(false);
 	}
 	ts->dev_pm_suspend = false;
 	complete(&ts->dev_pm_suspend_completion);
