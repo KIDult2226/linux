@@ -76,6 +76,7 @@ struct panel_desc {
 	unsigned int num_modes;
 
 	int (*init_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
+	int (*init_regs)(struct mipi_dsi_multi_context *dsi_ctx);
 	int (*exit_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
 
 	const char *const *supply_names;
@@ -302,6 +303,47 @@ static int novatek_enable(struct drm_panel *panel)
 		}
 		if (ctx->shutdown_pending)
 			return -EIO;
+		if (ctx->keep_on_ready) {
+			/*
+			 * Retained rails after DCS sleep: exit sleep, restore
+			 * BOE registers, program DSC PPS/compression, then turn
+			 * the display on.  All DCS commands stay in one init
+			 * transaction so the DSI video engine cannot start
+			 * between exit-sleep and PPS.
+			 */
+			y900_dsi_panel_init_begin();
+			mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 105);
+			if (ctx->desc->init_regs)
+				ctx->desc->init_regs(&dsi_ctx);
+			else
+				ctx->desc->init_sequence(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 16);
+			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 20);
+			drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+			dev_info(panel->dev,
+				 "DISPLAY_LINK wake pps crc=%#x pic=%ux%u slice=%ux%u count=%u bpp=%u bpc=%u\n",
+				 crc32_le(0, (const u8 *)&pps, sizeof(pps)),
+				 ctx->dsc.pic_width, ctx->dsc.pic_height,
+				 ctx->dsc.slice_width, ctx->dsc.slice_height,
+				 ctx->dsc.slice_count, ctx->dsc.bits_per_pixel,
+				 ctx->dsc.bits_per_component);
+			mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+			mipi_dsi_compression_mode_multi(&dsi_ctx, true);
+			mipi_dsi_msleep(&dsi_ctx, 28);
+			ret = dsi_ctx.accum_err;
+			y900_dsi_panel_init_end();
+			if (ret < 0) {
+				ctx->retention_failed = true;
+				ctx->retention_err = ret;
+				dev_err(panel->dev,
+					"Failed to wake retained BOE panel: %d\n",
+					ret);
+				return ret;
+			}
+			return 0;
+		}
 	}
 
 	dev_dbg(panel->dev,
@@ -309,33 +351,7 @@ static int novatek_enable(struct drm_panel *panel)
 		panel->prepared, panel->enabled, dsi->mode_flags);
 	y900_dsi_panel_init_begin();
 
-	/*
-	 * On wake from retained-panel DCS sleep, exit sleep before replaying
-	 * the BOE init register writes and PPS.  Keep all DCS commands in the
-	 * same init transaction so the DSI video engine cannot start between
-	 * exit-sleep and PPS.
-	 */
-	if (ctx->keep_on_ready) {
-		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-		mipi_dsi_msleep(&dsi_ctx, 105);
-		if (ctx->desc->is_dual_dsi) {
-			struct mipi_dsi_multi_context slave_ctx = { .dsi = ctx->dsi[0] };
-
-			mipi_dsi_dcs_exit_sleep_mode_multi(&slave_ctx);
-			mipi_dsi_msleep(&slave_ctx, 105);
-			dev_info(panel->dev, "DISPLAY_LINK slave exit-sleep ret=%d\n",
-				 slave_ctx.accum_err);
-		}
-	}
-
 	ret = ctx->desc->init_sequence(&dsi_ctx);
-	if (ctx->keep_on_ready && ctx->desc->is_dual_dsi) {
-		struct mipi_dsi_multi_context slave_ctx = { .dsi = ctx->dsi[0] };
-		int slave_ret = ctx->desc->init_sequence(&slave_ctx);
-
-		dev_info(panel->dev, "DISPLAY_LINK slave init ret=%d\n",
-			 slave_ret);
-	}
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT init ret=%d\n", ret);
 	if (ret < 0) {
 		dev_err(panel->dev, "Failed to initialize panel: %d\n", ret);
@@ -351,14 +367,6 @@ static int novatek_enable(struct drm_panel *panel)
 		 ctx->dsc.bits_per_pixel, ctx->dsc.bits_per_component);
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
-	if (ctx->keep_on_ready && ctx->desc->is_dual_dsi) {
-		struct mipi_dsi_multi_context slave_ctx = { .dsi = ctx->dsi[0] };
-
-		mipi_dsi_picture_parameter_set_multi(&slave_ctx, &pps);
-		mipi_dsi_compression_mode_multi(&slave_ctx, true);
-		dev_info(panel->dev, "DISPLAY_LINK slave pps err=%d\n",
-			 slave_ctx.accum_err);
-	}
 	mipi_dsi_msleep(&dsi_ctx, 28);
 	ret = dsi_ctx.accum_err;
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT pps ret=%d\n", ret);
@@ -663,7 +671,7 @@ static void y900_dcs_long_write_multi(struct mipi_dsi_multi_context *ctx,
 		y900_dcs_long_write_multi(ctx, data, ARRAY_SIZE(data)); \
 	} while (0)
 
-static int y900_boe_nt36536e_init_seq(struct mipi_dsi_multi_context *dsi_ctx)
+static int y900_boe_nt36536e_init_regs(struct mipi_dsi_multi_context *dsi_ctx)
 {
 	/* The active stock panel is the BOE DVT2 revision. */
 	y900_dcs_long_write_seq_multi(dsi_ctx, 0xff, 0x23);
@@ -699,6 +707,16 @@ static int y900_boe_nt36536e_init_seq(struct mipi_dsi_multi_context *dsi_ctx)
 	y900_dcs_long_write_seq_multi(dsi_ctx, 0x92, 0x10, 0xf0);
 	y900_dcs_long_write_seq_multi(dsi_ctx, 0xb2, 0x91, 0x80);
 	y900_dcs_long_write_seq_multi(dsi_ctx, 0xb3, 0x40);
+
+	return dsi_ctx->accum_err;
+}
+
+static int y900_boe_nt36536e_init_seq(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	int ret = y900_boe_nt36536e_init_regs(dsi_ctx);
+
+	if (ret < 0)
+		return ret;
 	mipi_dsi_msleep(dsi_ctx, 16);
 	mipi_dsi_dcs_exit_sleep_mode_multi(dsi_ctx);
 	mipi_dsi_msleep(dsi_ctx, 105);
@@ -984,6 +1002,7 @@ static const struct panel_desc y900_boe_nt36536e_desc = {
 	.modes = y900_boe_nt36536e_modes,
 	.num_modes = ARRAY_SIZE(y900_boe_nt36536e_modes),
 	.init_sequence = y900_boe_nt36536e_init_seq,
+	.init_regs = y900_boe_nt36536e_init_regs,
 	.exit_sequence = y900_boe_nt36536e_exit_seq,
 	.supply_names = y900_boe_nt36536e_supplies,
 	.supply_on_delays_us = y900_boe_nt36536e_supply_delays,
