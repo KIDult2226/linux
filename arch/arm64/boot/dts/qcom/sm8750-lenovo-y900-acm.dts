@@ -198,6 +198,10 @@
 		vddio-supply = <&vreg_l12b>;
 		vci-supply = <&vreg_l13b>;
 		tvdd-supply = <&vreg_l4b>;
+		/* External enables, separate from the retained TDDI supplies. */
+		iovdd-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		vsp-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		vsn-gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
 		backlight = <&backlight>;
 
 		/*
