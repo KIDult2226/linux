@@ -727,6 +727,10 @@ static void dsi_7nm_log_state(struct msm_dsi_phy *phy)
 		 readl(base + REG_DSI_7nm_PHY_CMN_CTRL_3),
 		 readl(base + REG_DSI_7nm_PHY_CMN_CTRL_5));
 
+	if (phy->cphy_mode && of_machine_is_compatible("lenovo,y900"))
+		dev_info(dev, "DISPLAY_PHY rx id=%d lprx=%#x\n", phy->id,
+			 readl(phy->lane_base + REG_DSI_7nm_PHY_LN_LPRX_CTRL(0)));
+
 	/* Match the existing snapshot rule: never read a switched-off PLL. */
 	if (!pll_on) {
 		dev_info(dev, "DISPLAY_PHY pll_off id=%d\n", phy->id);

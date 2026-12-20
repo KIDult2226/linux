@@ -638,28 +638,26 @@ int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
 	struct msm_dsi *msm_dsi0 = dsi_mgr_get_dsi(DSI_0);
 	struct mipi_dsi_host *host = msm_dsi->host;
-	bool is_read = (msg->rx_buf && msg->rx_len);
-	bool need_sync = (IS_SYNC_NEEDED() && !is_read);
+	struct mipi_dsi_host *peer = NULL;
+	bool is_read = msg->rx_buf && msg->rx_len;
 	int ret;
 
 	if (!msg->tx_buf || !msg->tx_len)
-		return 0;
+		return -EINVAL;
 
-	/* In bonded master case, panel requires the same commands sent to
-	 * both DSI links. Host issues the command trigger to both links
-	 * when DSI_1 calls the cmd transfer function, no matter it happens
-	 * before or after DSI_0 cmd transfer.
+	/* Only DSI1 initiates a bonded write. Reads, including their maximum
+	 * return packet size command, must stay on the requesting link.
+	 * Acquire the command locks in DSI0 -> DSI1 order.
 	 */
-	if (need_sync && (id == DSI_0))
-		return is_read ? msg->rx_len : msg->tx_len;
-
-	if (need_sync && msm_dsi0) {
-		ret = msm_dsi_host_xfer_prepare(msm_dsi0->host, msg);
-		if (ret) {
-			pr_err("%s: failed to prepare non-trigger host, %d\n",
-				__func__, ret);
+	if (IS_SYNC_NEEDED() && !is_read) {
+		if (id == DSI_0)
+			return msg->tx_len;
+		if (!msm_dsi0)
+			return -ENODEV;
+		peer = msm_dsi0->host;
+		ret = msm_dsi_host_xfer_prepare(peer, msg);
+		if (ret)
 			return ret;
-		}
 	}
 	ret = msm_dsi_host_xfer_prepare(host, msg);
 	if (ret) {
@@ -668,32 +666,15 @@ int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 	}
 
 	ret = is_read ? msm_dsi_host_cmd_rx(host, msg) :
-			msm_dsi_host_cmd_tx(host, msg);
+			msm_dsi_host_cmd_tx(host, peer, msg);
 
 	msm_dsi_host_xfer_restore(host, msg);
 
 restore_host0:
-	if (need_sync && msm_dsi0)
-		msm_dsi_host_xfer_restore(msm_dsi0->host, msg);
+	if (peer)
+		msm_dsi_host_xfer_restore(peer, msg);
 
 	return ret;
-}
-
-bool msm_dsi_manager_cmd_xfer_trigger(int id, u32 dma_base, u32 len)
-{
-	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
-	struct msm_dsi *msm_dsi0 = dsi_mgr_get_dsi(DSI_0);
-	struct mipi_dsi_host *host = msm_dsi->host;
-
-	if (IS_SYNC_NEEDED() && (id == DSI_0))
-		return false;
-
-	if (IS_SYNC_NEEDED() && msm_dsi0)
-		msm_dsi_host_cmd_xfer_commit(msm_dsi0->host, dma_base, len);
-
-	msm_dsi_host_cmd_xfer_commit(host, dma_base, len);
-
-	return true;
 }
 
 int msm_dsi_manager_register(struct msm_dsi *msm_dsi)

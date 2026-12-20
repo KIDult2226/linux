@@ -1510,14 +1510,11 @@ static int dsi_long_read_resp(u8 *buf, const struct mipi_dsi_msg *msg)
 
 int dsi_dma_base_get_6g(struct msm_dsi_host *msm_host, uint64_t *dma_base)
 {
-	struct drm_device *dev = msm_host->dev;
-	struct msm_drm_private *priv = dev->dev_private;
-
 	if (!dma_base)
 		return -EINVAL;
 
-	return msm_gem_get_and_pin_iova(msm_host->tx_gem_obj,
-				priv->kms->vm, dma_base);
+	/* dsi_tx_buf_alloc_6g() pins this mapping until msm_gem_kernel_put(). */
+	return msm_gem_get_iova(msm_host->tx_gem_obj, msm_host->vm, dma_base);
 }
 
 int dsi_dma_base_get_v2(struct msm_dsi_host *msm_host, uint64_t *dma_base)
@@ -1529,12 +1526,25 @@ int dsi_dma_base_get_v2(struct msm_dsi_host *msm_host, uint64_t *dma_base)
 	return 0;
 }
 
-static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
+static void dsi_cmd_xfer_commit(struct msm_dsi_host *msm_host, u32 dma_base, u32 len);
+
+static unsigned long dsi_wait_cmd_dma(struct msm_dsi_host *host, unsigned long timeout)
+{
+	unsigned long left = wait_for_completion_timeout(&host->dma_comp, timeout);
+
+	if (!left)
+		dev_err(&host->pdev->dev, "DSI%d command DMA timeout: status=%#x irq=%#x\n",
+			host->id, dsi_read(host, REG_DSI_STATUS0),
+			dsi_read(host, REG_DSI_INTR_CTRL));
+	return left;
+}
+
+static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, struct msm_dsi_host *peer, int len)
 {
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
 	int ret;
 	uint64_t dma_base;
-	bool triggered;
+	unsigned long left;
 
 	ret = cfg_hnd->ops->dma_base_get(msm_host, &dma_base);
 	if (ret) {
@@ -1542,32 +1552,21 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 		return ret;
 	}
 
-	reinit_completion(&msm_host->dma_comp);
-
 	dsi_wait4video_eng_busy(msm_host);
-
-	triggered = msm_dsi_manager_cmd_xfer_trigger(
-						msm_host->id, dma_base, len);
-	y900_pr("Y900XTRIG id=%d base=%#llx len=%d trig=%d\n", msm_host->id,
-		(unsigned long long)dma_base, len, triggered);
-	if (triggered) {
-		ret = wait_for_completion_timeout(&msm_host->dma_comp,
-					msecs_to_jiffies(200));
-		DBG("ret=%d", ret);
-		y900_pr("Y900XDONE id=%d ret=%d ctrl=%#x stat=%#x int=%#x clk=%#x\n",
-			msm_host->id, ret, dsi_read(msm_host, REG_DSI_CTRL),
-			dsi_read(msm_host, REG_DSI_STATUS0),
-			dsi_read(msm_host, REG_DSI_INTR_CTRL),
-			dsi_read(msm_host, REG_DSI_CLK_STATUS));
-		if (ret == 0)
-			ret = -ETIMEDOUT;
-		else
-			ret = len;
-	} else {
-		ret = len;
-	}
-
-	return ret;
+	/* Both engines consume one command buffer in the same KMS VM. Neither
+	 * its contents nor the hosts' command modes may change until both finish.
+	 */
+	reinit_completion(&msm_host->dma_comp);
+	if (peer)
+		reinit_completion(&peer->dma_comp);
+	wmb(); /* Publish the WC packet before triggering either DMA engine. */
+	if (peer)
+		dsi_cmd_xfer_commit(peer, dma_base, len);
+	dsi_cmd_xfer_commit(msm_host, dma_base, len);
+	left = dsi_wait_cmd_dma(msm_host, msecs_to_jiffies(200));
+	if (peer && !dsi_wait_cmd_dma(peer, left))
+		return -ETIMEDOUT;
+	return left ? len : -ETIMEDOUT;
 }
 
 static int dsi_cmd_dma_rx(struct msm_dsi_host *msm_host,
@@ -1613,14 +1612,14 @@ static int dsi_cmd_dma_rx(struct msm_dsi_host *msm_host,
 		DBG("data = 0x%x and ntohl(data) = 0x%x", data, ntohl(data));
 	}
 
-	for (i = repeated_bytes; i < 16; i++)
+	for (i = repeated_bytes; i < cnt * sizeof(u32); i++)
 		buf[j++] = reg[i];
 
 	return j;
 }
 
 static int dsi_cmds2buf_tx(struct msm_dsi_host *msm_host,
-				const struct mipi_dsi_msg *msg)
+			   struct msm_dsi_host *peer, const struct mipi_dsi_msg *msg)
 {
 	int len, ret;
 	int bllp_len = msm_host->mode->hdisplay *
@@ -1649,7 +1648,7 @@ static int dsi_cmds2buf_tx(struct msm_dsi_host *msm_host,
 		return -EINVAL;
 	}
 
-	ret = dsi_cmd_dma_tx(msm_host, len);
+	ret = dsi_cmd_dma_tx(msm_host, peer, len);
 	if (ret < 0) {
 		pr_err("%s: cmd dma tx failed, type=0x%x, data0=0x%x, len=%d, ret=%d\n",
 			__func__, msg->type, (*(u8 *)(msg->tx_buf)), len, ret);
@@ -1877,16 +1876,11 @@ static ssize_t dsi_host_transfer(struct mipi_dsi_host *host,
 					const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
-	int ret;
 
-	if (!msg || !msm_host->power_on)
+	if (!msg)
 		return -EINVAL;
 
-	mutex_lock(&msm_host->cmd_mutex);
-	ret = msm_dsi_manager_cmd_xfer(msm_host->id, msg);
-	mutex_unlock(&msm_host->cmd_mutex);
-
-	return ret;
+	return msm_dsi_manager_cmd_xfer(msm_host->id, msg);
 }
 
 static const struct mipi_dsi_host_ops dsi_host_ops = {
@@ -2296,6 +2290,13 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+	int ret;
+
+	mutex_lock_nested(&msm_host->cmd_mutex, msm_host->id);
+	if (!msm_host->power_on) {
+		ret = -EHOSTDOWN;
+		goto unlock;
+	}
 
 	/* TODO: make sure dsi_cmd_mdp is idle.
 	 * Since DSI6G v1.2.0, we can set DSI_TRIG_CTRL.BLOCK_DMA_WITHIN_FRAME
@@ -2307,9 +2308,15 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 	 * mdss interrupt is generated in mdp core clock domain
 	 * mdp clock need to be enabled to receive dsi interrupt
 	 */
-	pm_runtime_get_sync(&msm_host->pdev->dev);
-	cfg_hnd->ops->link_clk_set_rate(msm_host);
-	cfg_hnd->ops->link_clk_enable(msm_host);
+	ret = pm_runtime_resume_and_get(&msm_host->pdev->dev);
+	if (ret < 0)
+		goto unlock;
+	ret = cfg_hnd->ops->link_clk_set_rate(msm_host);
+	if (ret)
+		goto put_pm;
+	ret = cfg_hnd->ops->link_clk_enable(msm_host);
+	if (ret)
+		goto put_pm;
 
 	/* TODO: vote for bus bandwidth */
 
@@ -2330,6 +2337,12 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 		msm_host->dma_cmd_ctrl_restore, dsi_read(msm_host, REG_DSI_CTRL));
 
 	return 0;
+
+put_pm:
+	pm_runtime_put(&msm_host->pdev->dev);
+unlock:
+	mutex_unlock(&msm_host->cmd_mutex);
+	return ret;
 }
 
 void msm_dsi_host_xfer_restore(struct mipi_dsi_host *host,
@@ -2348,14 +2361,15 @@ void msm_dsi_host_xfer_restore(struct mipi_dsi_host *host,
 
 	cfg_hnd->ops->link_clk_disable(msm_host);
 	pm_runtime_put(&msm_host->pdev->dev);
+	mutex_unlock(&msm_host->cmd_mutex);
 }
 
 int msm_dsi_host_cmd_tx(struct mipi_dsi_host *host,
-				const struct mipi_dsi_msg *msg)
+			struct mipi_dsi_host *peer, const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
-	return dsi_cmds2buf_tx(msm_host, msg);
+	return dsi_cmds2buf_tx(msm_host, peer ? to_msm_dsi_host(peer) : NULL, msg);
 }
 
 int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
@@ -2397,7 +2411,7 @@ int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
 		DBG("rlen=%d pkt_size=%d rx_byte=%d",
 			rlen, pkt_size, rx_byte);
 
-		ret = dsi_cmds2buf_tx(msm_host, &max_pkt_size_msg);
+		ret = dsi_cmds2buf_tx(msm_host, NULL, &max_pkt_size_msg);
 		if (ret < 2) {
 			pr_err("%s: Set max pkt size failed, %d\n",
 				__func__, ret);
@@ -2414,9 +2428,43 @@ int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
 			wmb(); /* release cleared status before transfer */
 		}
 
-		ret = dsi_cmds2buf_tx(msm_host, msg);
+		/* Snapshot before the BTA: timeout leaves the lane in RX. */
+		if (of_machine_is_compatible("lenovo,y900") &&
+		    msg->type == MIPI_DSI_DCS_READ && msg->tx_len == 1 &&
+		    *(const u8 *)msg->tx_buf == MIPI_DCS_GET_POWER_MODE) {
+			struct clk *byte = clk_get_parent(msm_host->byte_src_clk);
+			struct clk *pixel = clk_get_parent(msm_host->pixel_src_clk);
+
+			dev_info(&msm_host->pdev->dev,
+				 "DSI%d pre-BTA byte=%s:%lu pixel=%s:%lu clk=%#x status=%#x lane=%#x\n",
+				 msm_host->id, byte ? __clk_get_name(byte) : "-",
+				 clk_get_rate(msm_host->byte_clk),
+				 pixel ? __clk_get_name(pixel) : "-",
+				 clk_get_rate(msm_host->pixel_clk),
+				 dsi_read(msm_host, REG_DSI_CLK_STATUS),
+				 dsi_read(msm_host, REG_DSI_STATUS0),
+				 dsi_read(msm_host, REG_DSI_LANE_STATUS));
+			msm_dsi_manager_log_phy_state(msm_host->id);
+		}
+
+		ret = dsi_cmds2buf_tx(msm_host, NULL, msg);
 		if (ret < 0) {
 			pr_err("%s: Read cmd Tx failed, %d\n", __func__, ret);
+			if (ret == -ETIMEDOUT && of_machine_is_compatible("lenovo,y900")) {
+				/* A stalled BTA leaves lane 0 in the receive direction.
+				 * The command mutex and clocks are still held here.
+				 */
+				dev_err(&msm_host->pdev->dev,
+					"DSI%d BTA stall lane=%#x timeout=%#x ack=%#x phy=%#x\n",
+					msm_host->id, dsi_read(msm_host, REG_DSI_LANE_STATUS),
+					dsi_read(msm_host, REG_DSI_TIMEOUT_STATUS),
+					dsi_read(msm_host, REG_DSI_ACK_ERR_STATUS),
+					dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR));
+				dsi_sw_reset(msm_host);
+				dev_info(&msm_host->pdev->dev, "DSI%d after reset status=%#x lane=%#x\n",
+					 msm_host->id, dsi_read(msm_host, REG_DSI_STATUS0),
+					 dsi_read(msm_host, REG_DSI_LANE_STATUS));
+			}
 			return ret;
 		} else if (ret < msg->tx_len) {
 			pr_err("%s: Read cmd Tx failed, too short: %d\n", __func__, ret);
@@ -2496,11 +2544,8 @@ int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
 	return ret;
 }
 
-void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
-				  u32 len)
+static void dsi_cmd_xfer_commit(struct msm_dsi_host *msm_host, u32 dma_base, u32 len)
 {
-	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
-
 	/*
 	 * A scheduled command waits for a line in the vertical front porch.
 	 * The video timing generator only produces those lines after the
