@@ -87,22 +87,19 @@ void nvt_irq_enable(bool enable)
 	}
 }
 
-static void nvt_set_irq_wake(bool enable)
+static int nvt_set_irq_wake(bool enable)
 {
-	if (!ts || !ts->irq_requested || !device_may_wakeup(&ts->client->dev))
-		return;
-	if (enable) {
-		if (!ts->irq_wake_enabled) {
-			if (enable_irq_wake(ts->client->irq))
-				NVT_ERR("enable_irq_wake failed\n");
-			else
-				ts->irq_wake_enabled = true;
-		}
-	} else if (ts->irq_wake_enabled) {
-		if (!disable_irq_wake(ts->client->irq))
-			NVT_ERR("disable_irq_wake failed\n");
-		ts->irq_wake_enabled = false;
+	int ret;
+
+	if (enable == ts->irq_wake_enabled)
+		return 0;
+	ret = irq_set_irq_wake(ts->client->irq, enable);
+	if (ret) {
+		NVT_ERR("setting irq wake to %d failed: %d\n", enable, ret);
+		return ret;
 	}
+	ts->irq_wake_enabled = enable;
+	return 0;
 }
 
 static inline int32_t spi_read_write(struct spi_device *client, uint8_t *buf, size_t len , NVT_SPI_RW rw)
@@ -899,6 +896,7 @@ static void nvt_report_wakeup_gesture(uint8_t input_id, const uint8_t *point_dat
 	if (gesture != NVT_GESTURE_DOUBLE_CLICK)
 		return;
 
+	pm_wakeup_event(&ts->client->dev, 5000);
 	ts->wake_gestures++;
 	NVT_LOG("wakeup gesture: double click\n");
 	input_report_key(ts->input_dev, KEY_WAKEUP, 1);
@@ -952,9 +950,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	}
 
 	if (!READ_ONCE(ts->touch_awake)) {
-		if (READ_ONCE(ts->db_wakeup)) {
+		if (ts->gesture_armed && ts->db_wakeup) {
 			ts->irq_asleep++;
-			pm_wakeup_event(&ts->client->dev, 5000);
 			nvt_report_wakeup_gesture((uint8_t)(point_data[1] >> 3),
 						  point_data);
 		}
@@ -1458,17 +1455,17 @@ static ssize_t pen_scan_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(pen_scan);
 
-static ssize_t report_stats_show(struct device *dev,
-				 struct device_attribute *attr, char *buf)
+static ssize_t report_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct nvt_ts_data *d = dev_get_drvdata(dev);
 	ssize_t len;
 
 	mutex_lock(&d->lock);
-	len = sysfs_emit(buf, "checksum=%u wdt=%u runs=%u releases=%u resumed=%u gap=%u irq=%u asleep=%u gesture=%u\n",
+	len = sysfs_emit(buf,
+			 "checksum=%u wdt=%u runs=%u releases=%u resumed=%u gap=%u irq=%u asleep=%u gesture=%u armed=%u\n",
 			 d->bad_checksum, d->wdt_frames, d->wdt_runs,
 			 d->releases, d->resumed_reports, d->reports_lost,
-			 d->irq_total, d->irq_asleep, d->wake_gestures);
+			 d->irq_total, d->irq_asleep, d->wake_gestures, d->gesture_armed);
 	mutex_unlock(&d->lock);
 	return len;
 }
@@ -1933,7 +1930,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	ts->ic_state = NVT_IC_INIT;
 	ts->dev_pm_suspend = false;
-	ts->gesture_command_delayed = -1;
 	init_completion(&ts->dev_pm_suspend_completion);
 
 	ts->pen_input_dev_enable = 1;
@@ -2023,9 +2019,11 @@ static void nvt_ts_remove(struct spi_device *client)
 	nvt_irq_enable(false);
 	nvt_destroy_workqueues(ts);
 	if (ts->irq_requested) {
+		nvt_set_irq_wake(false);
 		free_irq(client->irq, ts);
 		ts->irq_requested = false;
 	}
+	device_init_wakeup(&client->dev, false);
 
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
@@ -2069,6 +2067,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 {
 	uint8_t buf[4] = {0};
 	bool was_awake;
+	int ret = 0;
 #if MT_PROTOCOL_B
 	uint32_t i = 0;
 #endif
@@ -2088,12 +2087,8 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	if (!ts->db_wakeup) {
-		if (!ts->irq_enabled)
-			NVT_LOG("IRQ already disabled\n");
-		else
-			nvt_irq_enable(false);
-	}
+	/* No IRQ thread may consume the mailbox while its mode changes. */
+	nvt_irq_enable(false);
 
 	mutex_lock(&ts->lock);
 	if (!READ_ONCE(ts->touch_awake)) {
@@ -2110,33 +2105,34 @@ static int32_t nvt_ts_suspend(struct device *dev)
 		__nvt_set_pen_state(true);
 	}
 
-	if (ts->db_wakeup) {
-		/* Panel has entered DCS sleep; let the TDDI enter low-power gesture mode. */
-		int ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
-
-		if (ret)
-			NVT_ERR("set event page before gesture failed: %d\n", ret);
+	/* The follower runs before DCS display-off. Once the DDIC is asleep
+	 * the firmware can no longer consume the gesture-enable command.
+	 */
+	ts->gesture_armed = false;
+	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+	if (!ret) {
 		buf[0] = EVENT_MAP_HOST_CMD;
-		buf[1] = 0x13;
-		if (CTP_SPI_WRITE(ts->client, buf, 2) < 0) {
-			NVT_ERR("failed to enable touch wakeup gesture\n");
-		} else {
-			msleep(50);
-			buf[0] = EVENT_MAP_HOST_CMD;
-			buf[1] = 0xFF;
-			buf[2] = 0xFF;
-			if (!CTP_SPI_READ(ts->client, buf, 3))
-				NVT_LOG("gesture hostcmd ack=%02X\n", buf[1]);
-			NVT_LOG("Enabled touch wakeup gesture\n");
-		}
-	} else {
-		/*---write command to enter "deep sleep mode"---*/
-		buf[0] = EVENT_MAP_HOST_CMD;
-		buf[1] = 0x11;
-		CTP_SPI_WRITE(ts->client, buf, 2);
+		buf[1] = ts->db_wakeup ? 0x13 : 0x11;
+		ret = CTP_SPI_WRITE(ts->client, buf, 2);
 	}
+	if (!ret && ts->db_wakeup) {
+		msleep(50);
+		buf[0] = EVENT_MAP_HOST_CMD;
+		buf[1] = 0xff;
+		ret = CTP_SPI_READ(ts->client, buf, 3);
+		if (!ret) {
+			NVT_LOG("gesture hostcmd ack=%02X\n", buf[1]);
+			if (buf[1])
+				ret = -EIO;
+		}
+		ts->gesture_armed = !ret;
+	}
+	if (ret)
+		NVT_ERR("touch sleep command failed: %d\n", ret);
 
 	mutex_unlock(&ts->lock);
+	if (ts->gesture_armed)
+		nvt_irq_enable(true);
 
 	/* release all touches */
 #if MT_PROTOCOL_B
@@ -2163,7 +2159,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	pm_relax(dev);
 	NVT_LOG("end\n");
 
-	return 0;
+	return ret;
 }
 
 /*******************************************************
@@ -2201,6 +2197,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 		pm_stay_awake(dev);
 
 	mutex_lock(&ts->lock);
+	ts->gesture_armed = false;
 	if (ts->is_panel_follower && !nvt_panel_is_on(ts)) {
 		ret = -EHOSTDOWN;
 		goto resume_fail;
@@ -2281,11 +2278,6 @@ static int32_t nvt_ts_resume(struct device *dev)
 	} else {
 		NVT_ERR("IC state may error,caused by suspend/resume flow, please CHECK!!");
 	}
-	if (ts->gesture_command_delayed >= 0){
-		ts->db_wakeup = ts->gesture_command_delayed;
-		ts->gesture_command_delayed = -1;
-		NVT_LOG("execute delayed command, set double click wakeup %d\n", ts->db_wakeup);
-	}
 
 	mutex_unlock(&ts->lock);
 
@@ -2315,9 +2307,12 @@ resume_fail:
 
 static int nvt_pm_suspend(struct device *dev)
 {
-	if (ts->db_wakeup) {
-		NVT_LOG("enable touch irq wake\n");
-		nvt_set_irq_wake(true);
+	int ret;
+
+	if (device_may_wakeup(dev) && READ_ONCE(ts->db_wakeup)) {
+		ret = nvt_set_irq_wake(true);
+		if (ret)
+			return ret;
 	}
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
@@ -2327,20 +2322,36 @@ static int nvt_pm_suspend(struct device *dev)
 
 static int nvt_pm_resume(struct device *dev)
 {
-	if (ts->db_wakeup) {
-		NVT_LOG("disable touch irq wake\n");
-		nvt_set_irq_wake(false);
-	}
+	int ret = nvt_set_irq_wake(false);
+
 	ts->dev_pm_suspend = false;
 	complete(&ts->dev_pm_suspend_completion);
 
-	return 0;
+	return ret;
 }
 
 static const struct dev_pm_ops nvt_dev_pm_ops = {
 	.suspend = nvt_pm_suspend,
 	.resume = nvt_pm_resume,
 };
+
+static int panel_prepared(struct drm_panel_follower *follower)
+{
+	struct nvt_ts_data *d = container_of(follower, struct nvt_ts_data,
+					      panel_follower);
+
+	/* End the gesture window before the panel reinitializes the shared
+	 * die. Drain a running SPI transfer outside its mutex. Firmware is
+	 * still downloaded only after panel_enabled, never at prepare.
+	 */
+	if (!READ_ONCE(d->gesture_armed))
+		return 0;
+	nvt_irq_enable(false);
+	mutex_lock(&d->lock);
+	d->gesture_armed = false;
+	mutex_unlock(&d->lock);
+	return 0;
+}
 
 static int panel_enabled(struct drm_panel_follower *follower)
 {
@@ -2369,6 +2380,13 @@ static int panel_disabling(struct drm_panel_follower *follower)
 	unsigned long flags;
 	bool resources_ready;
 
+	/* A rapid second blank can race the queued firmware download. Finish
+	 * it while the panel is still on: cancelling halfway leaves IRQs off
+	 * and no firmware to accept 0x13. Panel callbacks are serialized.
+	 */
+	if (ts->event_wq && READ_ONCE(ts->db_wakeup))
+		flush_work(&ts->resume_work);
+
 	spin_lock_irqsave(&ts->lifecycle_lock, flags);
 	ts->panel_on = false;
 	resources_ready = ts->resources_ready;
@@ -2376,12 +2394,6 @@ static int panel_disabling(struct drm_panel_follower *follower)
 
 	NVT_LOG("panel disabling\n");
 
-	/*
-	 * Arm the TDDI wakeup gesture before panel->disable() sends DCS
-	 * display-off/sleep.  The firmware must still be in active display mode
-	 * to consume host command 0x13; once armed, the following panel sleep
-	 * leaves touch in low-power gesture scan.
-	 */
 	if (ts->event_wq)
 		cancel_work_sync(&ts->resume_work);
 
@@ -2391,6 +2403,7 @@ static int panel_disabling(struct drm_panel_follower *follower)
 }
 
 static struct drm_panel_follower_funcs nt36536_panel_follower_funcs = {
+	.panel_prepared = panel_prepared,
 	.panel_enabled = panel_enabled,
 	.panel_disabling = panel_disabling,
 };

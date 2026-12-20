@@ -168,6 +168,7 @@ struct nvt_ts_data {
 	/* IRQ thread and report_stats_show serialize on lock. */
 	u32 bad_checksum, wdt_frames, wdt_runs, releases, resumed_reports;
 	u32 irq_total, irq_asleep, wake_gestures;
+	bool gesture_armed;	/* firmware consumed 0x13 in this blank cycle */
 	bool irq_wake_enabled;
 	u8 wdt_streak;
 	bool reports_lost;
@@ -185,7 +186,6 @@ struct nvt_ts_data {
 	int db_wakeup;
 	bool dev_pm_suspend;
 	struct completion dev_pm_suspend_completion;
-	int gesture_command_delayed;
 };
 
 typedef enum {
