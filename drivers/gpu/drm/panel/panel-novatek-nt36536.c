@@ -312,15 +312,11 @@ static int novatek_enable(struct drm_panel *panel)
 			 * between exit-sleep and PPS.
 			 */
 			y900_dsi_panel_init_begin();
-			mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 105);
 			if (ctx->desc->init_regs)
 				ctx->desc->init_regs(&dsi_ctx);
 			else
 				ctx->desc->init_sequence(&dsi_ctx);
 			mipi_dsi_msleep(&dsi_ctx, 16);
-			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 20);
 			drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 			dev_info(panel->dev,
 				 "DISPLAY_LINK wake pps crc=%#x pic=%ux%u slice=%ux%u count=%u bpp=%u bpc=%u\n",
@@ -332,6 +328,10 @@ static int novatek_enable(struct drm_panel *panel)
 			mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 			mipi_dsi_compression_mode_multi(&dsi_ctx, true);
 			mipi_dsi_msleep(&dsi_ctx, 28);
+			mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 105);
+			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+			mipi_dsi_msleep(&dsi_ctx, 20);
 			ret = dsi_ctx.accum_err;
 			y900_dsi_panel_init_end();
 			if (ret < 0) {
