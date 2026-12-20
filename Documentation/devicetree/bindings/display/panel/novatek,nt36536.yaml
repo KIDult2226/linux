@@ -17,13 +17,29 @@ description:
 
 allOf:
   - $ref: panel-common-dual.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: lenovo,y900-boe-nt36536e
+    then:
+      required:
+        - vci-supply
+        - tvdd-supply
+        - iovdd-gpios
+        - vsp-gpios
+        - vsn-gpios
+    else:
+      required:
+        - reset-gpios
 
 properties:
   compatible:
-    items:
-      - enum:
-          - csot,pp8807hb1-1
-      - const: novatek,nt36536
+    oneOf:
+      - items:
+          - const: csot,pp8807hb1-1
+          - const: novatek,nt36536
+      - const: lenovo,y900-boe-nt36536e
 
   reg:
     maxItems: 1
@@ -33,6 +49,24 @@ properties:
 
   vddio-supply:
     description: I/O source voltage rail
+
+  vci-supply:
+    description: Analog source voltage rail
+
+  tvdd-supply:
+    description: Touch controller supply
+
+  iovdd-gpios:
+    description: Panel I/O enable, separate from the VDDIO regulator
+    maxItems: 1
+
+  vsp-gpios:
+    description: Positive LCD bias enable
+    maxItems: 1
+
+  vsn-gpios:
+    description: Negative LCD bias enable
+    maxItems: 1
 
   vsp-supply:
     description: Positive source voltage rail
@@ -47,7 +81,6 @@ required:
   - compatible
   - reg
   - vddio-supply
-  - reset-gpios
   - ports
 
 additionalProperties: false
