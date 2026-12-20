@@ -42,27 +42,28 @@ struct novatek {
 	const struct panel_desc *desc;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *iovdd_gpio;
+	struct gpio_desc *vsp_gpio;
+	struct gpio_desc *vsn_gpio;
 	struct regulator_bulk_data *supplies;
 	unsigned int num_supplies;
 	struct backlight_device *backlight;
 	enum novatek_rail_state rail_state[NOVATEK_MAX_SUPPLIES];
-	int retention_err;
 	bool power_ready;	/* target prepare supplied all rails successfully */
-	bool keep_on_ready;	/* initial full init completed on held rails */
-	bool retention_failed;	/* retained 0x29 re-enable error latched */
+	bool keep_on_ready;	/* held rails; the DDIC still sleeps on blank */
 	bool shutdown_pending;
 	bool rails_uncertain;	/* a rail ended in UNKNOWN state */
 };
 
-/*
- * Host-offline opt-in for the BOE panel without a Linux reset GPIO:
- * retain one successful initial power/init reference across DPMS off/on.
- * Default off; load-time only.
- */
+/* The BOE panel and the wake-gesture scanner share the TDDI supplies. */
 static bool keep_panel_on;
 module_param(keep_panel_on, bool, 0444);
 MODULE_PARM_DESC(keep_panel_on,
-		 "Retain BOE panel power/init across DPMS off/on when reset is absent (default off)");
+		 "Retain BOE panel supplies during DCS sleep without a reset GPIO");
+
+static bool trace_power_mode;
+module_param(trace_power_mode, bool, 0600);
+MODULE_PARM_DESC(trace_power_mode, "Read both BOE links after initialization, before video starts");
 
 struct panel_desc {
 	unsigned int width_mm;
@@ -76,7 +77,6 @@ struct panel_desc {
 	unsigned int num_modes;
 
 	int (*init_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
-	int (*init_regs)(struct mipi_dsi_multi_context *dsi_ctx);
 	int (*exit_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
 
 	const char *const *supply_names;
@@ -210,11 +210,37 @@ static void novatek_reset(struct novatek *ctx)
 	usleep_range(10000, 11000);
 }
 
+static int novatek_acquire_rails(struct novatek *ctx)
+{
+	int ret, rollback_ret;
+	unsigned int i;
+
+	if (!novatek_rails_all_none(ctx))
+		return -EIO;
+	for (i = 0; i < ctx->num_supplies; i++) {
+		unsigned int delay = ctx->desc->supply_on_delays_us[i];
+
+		ret = regulator_enable(ctx->supplies[i].consumer);
+		if (ret) {
+			rollback_ret = novatek_release_rails(ctx);
+			if (rollback_ret < 0)
+				dev_err(ctx->panel.dev, "Failed to roll back panel supplies: %d\n",
+					rollback_ret);
+			return ret;
+		}
+		ctx->rail_state[i] = NOVATEK_RAIL_HELD;
+		if (delay)
+			usleep_range(delay, delay + 1000);
+	}
+	ctx->power_ready = true;
+	return 0;
+}
+
 static int novatek_prepare(struct drm_panel *panel)
 {
 	y900_dev_info(panel->dev, "Y900PREP enter\n");
 	struct novatek *ctx = to_novatek(panel);
-	int ret, i, rollback_ret;
+	int ret, i;
 
 	y900_dev_info(panel->dev, "Y900PREP supplies=%d\n", ctx->num_supplies);
 	if (novatek_retains_power(ctx)) {
@@ -223,29 +249,7 @@ static int novatek_prepare(struct drm_panel *panel)
 		if (ctx->keep_on_ready)
 			return ctx->power_ready && novatek_rails_all_held(ctx) ?
 			       0 : -EIO;
-		if (!novatek_rails_all_none(ctx))
-			return -EIO;
-		for (i = 0; i < ctx->num_supplies; i++) {
-			unsigned int delay = ctx->desc->supply_on_delays_us[i];
-
-			ret = regulator_enable(ctx->supplies[i].consumer);
-			if (ret) {
-				rollback_ret = novatek_release_rails(ctx);
-				if (rollback_ret < 0)
-					dev_err(panel->dev,
-						"Failed to roll back panel supplies: %d\n",
-						rollback_ret);
-				return ret;
-			}
-			ctx->rail_state[i] = NOVATEK_RAIL_HELD;
-			if (delay)
-				usleep_range(delay, delay + 1000);
-		}
-		if (ctx->desc->post_on_delay_us)
-			usleep_range(ctx->desc->post_on_delay_us,
-				     ctx->desc->post_on_delay_us + 1000);
-		ctx->power_ready = true;
-		return 0;
+		return novatek_acquire_rails(ctx);
 	}
 
 	if (ctx->desc->supply_on_delays_us) {
@@ -283,19 +287,75 @@ disable_supplies:
 	return ret;
 }
 
+/* The TDDI needs all three PMIC rails while listening for a gesture.
+ * Lenovo's dsi_display_prepare cycles only the external supplies on
+ * wake, after the touch follower has drained the gesture interrupt.
+ * Keep RESX and KTZ HWEN in firmware ownership.
+ */
+static int y900_boe_wake_bias(struct novatek *ctx)
+{
+	int ret;
+
+	ret = gpiod_set_value_cansleep(ctx->vsn_gpio, 0);
+	if (ret)
+		return ret;
+	ret = gpiod_set_value_cansleep(ctx->vsp_gpio, 0);
+	if (ret)
+		return ret;
+	ret = gpiod_set_value_cansleep(ctx->iovdd_gpio, 0);
+	if (ret)
+		return ret;
+	usleep_range(105000, 105010);
+
+	ret = gpiod_set_value_cansleep(ctx->iovdd_gpio, 1);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1100);
+	ret = gpiod_set_value_cansleep(ctx->vsp_gpio, 1);
+	if (ret)
+		return ret;
+	usleep_range(5000, 5100);
+	ret = gpiod_set_value_cansleep(ctx->vsn_gpio, 1);
+	if (ret)
+		return ret;
+	usleep_range(11000, 11010);
+	return 0;
+}
+
+static int novatek_trace_power_mode(struct novatek *ctx, const char *stage)
+{
+	unsigned int i;
+
+	/* This panel normally uses TE, not BTA. Diagnostic only: there is no
+	 * board-specific power-mode mask and this does not prove scanout.
+	 */
+	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
+		u8 mode;
+		int ret = mipi_dsi_dcs_get_power_mode(ctx->dsi[i], &mode);
+
+		if (ret) {
+			dev_err(ctx->panel.dev, "DSI%u %s power-mode read failed: %d\n",
+				i, stage, ret);
+			return ret;
+		}
+		dev_info(ctx->panel.dev, "DSI%u %s power-mode=%#02x\n", i,
+			 stage, mode);
+	}
+	return 0;
+}
+
 static int novatek_enable(struct drm_panel *panel)
 {
 	struct novatek *ctx = to_novatek(panel);
 	struct mipi_dsi_device *dsi = to_primary_dsi(ctx);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
 	struct drm_dsc_picture_parameter_set pps;
+	bool waking = ctx->keep_on_ready;
 	int ret;
 
 	if (novatek_retains_power(ctx)) {
 		if (novatek_rails_unknown(ctx))
 			return -EIO;
-		if (ctx->keep_on_ready && ctx->retention_failed)
-			return ctx->retention_err;
 		if (!ctx->power_ready || !novatek_rails_all_held(ctx)) {
 			dev_err(panel->dev,
 				"Panel supplies are not ready; refusing DCS init\n");
@@ -303,54 +363,25 @@ static int novatek_enable(struct drm_panel *panel)
 		}
 		if (ctx->shutdown_pending)
 			return -EIO;
-		if (ctx->keep_on_ready) {
-			/*
-			 * Retained rails after DCS sleep: exit sleep, restore
-			 * BOE registers, program DSC PPS/compression, then turn
-			 * the display on.  All DCS commands stay in one init
-			 * transaction so the DSI video engine cannot start
-			 * between exit-sleep and PPS.
-			 */
-			y900_dsi_panel_init_begin();
-			if (ctx->desc->init_regs)
-				ctx->desc->init_regs(&dsi_ctx);
-			else
-				ctx->desc->init_sequence(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 16);
-			drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
-			dev_info(panel->dev,
-				 "DISPLAY_LINK wake pps crc=%#x pic=%ux%u slice=%ux%u count=%u bpp=%u bpc=%u\n",
-				 crc32_le(0, (const u8 *)&pps, sizeof(pps)),
-				 ctx->dsc.pic_width, ctx->dsc.pic_height,
-				 ctx->dsc.slice_width, ctx->dsc.slice_height,
-				 ctx->dsc.slice_count, ctx->dsc.bits_per_pixel,
-				 ctx->dsc.bits_per_component);
-			mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
-			mipi_dsi_compression_mode_multi(&dsi_ctx, true);
-			mipi_dsi_msleep(&dsi_ctx, 28);
-			mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 105);
-			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-			mipi_dsi_msleep(&dsi_ctx, 20);
-			ret = dsi_ctx.accum_err;
-			y900_dsi_panel_init_end();
-			if (ret < 0) {
-				ctx->retention_failed = true;
-				ctx->retention_err = ret;
-				dev_err(panel->dev,
-					"Failed to wake retained BOE panel: %d\n",
-					ret);
-				return ret;
-			}
-			return 0;
-		}
 	}
 
 	dev_dbg(panel->dev,
 		"DISPLAY_OUTPUT enable prepared=%d enabled=%d flags=%#lx\n",
 		panel->prepared, panel->enabled, dsi->mode_flags);
+	if (waking) {
+		/* Older DTs cannot bring the DDIC back from Sleep In. */
+		if (!ctx->iovdd_gpio) {
+			mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+			return dsi_ctx.accum_err;
+		}
+		ret = y900_boe_wake_bias(ctx);
+		if (ret) {
+			dev_err(panel->dev, "BOE wake supply sequence failed: %d\n", ret);
+			return ret;
+		}
+		dev_dbg(panel->dev, "BOE wake external supplies restored\n");
+	}
 	y900_dsi_panel_init_begin();
-
 	ret = ctx->desc->init_sequence(&dsi_ctx);
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT init ret=%d\n", ret);
 	if (ret < 0) {
@@ -372,11 +403,13 @@ static int novatek_enable(struct drm_panel *panel)
 	dev_dbg(panel->dev, "DISPLAY_OUTPUT pps ret=%d\n", ret);
 	if (ret < 0)
 		dev_err(panel->dev, "Failed to configure panel PPS: %d\n", ret);
+	else if (novatek_retains_power(ctx) && READ_ONCE(trace_power_mode))
+		ret = novatek_trace_power_mode(ctx, waking ? "wake" : "cold");
 
 out_panel_init:
 	y900_dsi_panel_init_end();
 	if (ret < 0) {
-		if (novatek_retains_power(ctx)) {
+		if (novatek_retains_power(ctx) && !ctx->keep_on_ready) {
 			int rollback_ret = novatek_release_rails(ctx);
 
 			if (rollback_ret < 0)
@@ -416,7 +449,8 @@ static int novatek_disable(struct drm_panel *panel)
 			return 0;
 		if (!ctx->power_ready || !novatek_rails_all_held(ctx))
 			return 0;
-		/* Keep rails held, but let the TDDI enter its low-power sleep state. */
+		if (ctx->keep_on_ready && !ctx->shutdown_pending && !ctx->iovdd_gpio)
+			return 0;
 	} else {
 		backlight_disable(ctx->backlight);
 	}
@@ -869,6 +903,25 @@ static int novatek_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return ret;
 
+	if (novatek_retains_power(ctx)) {
+		/* ABL hands these over enabled. Never pulse them at probe. */
+		ctx->iovdd_gpio = devm_gpiod_get_optional(dev, "iovdd", GPIOD_OUT_HIGH);
+		if (IS_ERR(ctx->iovdd_gpio))
+			return dev_err_probe(dev, PTR_ERR(ctx->iovdd_gpio), "IOVDD enable\n");
+		if (ctx->iovdd_gpio) {
+			ctx->vsp_gpio = devm_gpiod_get(dev, "vsp", GPIOD_OUT_HIGH);
+			if (IS_ERR(ctx->vsp_gpio))
+				return dev_err_probe(dev, PTR_ERR(ctx->vsp_gpio),
+						     "positive bias\n");
+			ctx->vsn_gpio = devm_gpiod_get(dev, "vsn", GPIOD_OUT_HIGH);
+			if (IS_ERR(ctx->vsn_gpio))
+				return dev_err_probe(dev, PTR_ERR(ctx->vsn_gpio),
+						     "negative bias\n");
+		} else {
+			dev_warn(dev, "No IOVDD enable; cannot use BOE gesture sleep\n");
+		}
+	}
+
 	if (desc->is_dual_dsi) {
 		num_dsi = 2;
 		dsi1 = of_graph_get_remote_node(dsi->dev.of_node, 1, -1);
@@ -1002,7 +1055,6 @@ static const struct panel_desc y900_boe_nt36536e_desc = {
 	.modes = y900_boe_nt36536e_modes,
 	.num_modes = ARRAY_SIZE(y900_boe_nt36536e_modes),
 	.init_sequence = y900_boe_nt36536e_init_seq,
-	.init_regs = y900_boe_nt36536e_init_regs,
 	.exit_sequence = y900_boe_nt36536e_exit_seq,
 	.supply_names = y900_boe_nt36536e_supplies,
 	.supply_on_delays_us = y900_boe_nt36536e_supply_delays,
