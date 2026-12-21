@@ -25,6 +25,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/firmware.h>
 #include <linux/elf.h>
+#include <linux/hex.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/acpi.h>
@@ -41,6 +42,17 @@
 
 #include "hci_uart.h"
 #include "btqca.h"
+
+/*
+ * Optional board public address, in display order (XX:XX:XX:XX:XX:XX).
+ * Supplying it before the first QCA setup lets the generic HCI setup path
+ * program the address during the same setup instead of exposing an
+ * unconfigured controller and requiring a second full firmware download.
+ */
+static char qca_bdaddr[18];
+module_param_string(qca_bdaddr, qca_bdaddr, sizeof(qca_bdaddr), 0400);
+MODULE_PARM_DESC(qca_bdaddr,
+		 "QCA public BD_ADDR to program during initial setup");
 
 /* HCI_IBS protocol messages */
 #define HCI_IBS_SLEEP_IND	0xFE
@@ -2268,6 +2280,48 @@ patched:
 	return ret;
 }
 
+static int qca_parse_bdaddr(const char *text, bdaddr_t *bdaddr)
+{
+	u8 value[6];
+	int i;
+
+	if (strlen(text) != 17)
+		return -EINVAL;
+
+	for (i = 0; i < 6; i++) {
+		if (text[i * 3 + 2] != (i == 5 ? '\0' : ':'))
+			return -EINVAL;
+		if (hex2bin(&value[i], text + i * 3, 1))
+			return -EINVAL;
+	}
+
+	if (!memchr_inv(value, 0x00, sizeof(value)) ||
+	    !memchr_inv(value, 0xff, sizeof(value)))
+		return -EINVAL;
+
+	for (i = 0; i < 6; i++)
+		bdaddr->b[i] = value[5 - i];
+
+	return 0;
+}
+
+static void qca_apply_bdaddr_param(struct hci_dev *hdev)
+{
+	bdaddr_t bdaddr;
+
+	if (!qca_bdaddr[0] || bacmp(&hdev->public_addr, BDADDR_ANY))
+		return;
+
+	if (qca_parse_bdaddr(qca_bdaddr, &bdaddr)) {
+		bt_dev_err(hdev, "Ignoring malformed qca_bdaddr parameter");
+		return;
+	}
+
+	bacpy(&hdev->public_addr, &bdaddr);
+	hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+	bt_dev_info(hdev, "Using public BD_ADDR from qca_bdaddr parameter");
+}
+
 static int qca_setup(struct hci_uart *hu)
 {
 	struct hci_dev *hdev = hu->hdev;
@@ -2284,6 +2338,8 @@ static int qca_setup(struct hci_uart *hu)
 
 	if (hu->serdev)
 		qcadev = serdev_device_get_drvdata(hu->serdev);
+
+	qca_apply_bdaddr_param(hdev);
 
 	ret = qca_check_speeds(hu);
 	if (ret)
