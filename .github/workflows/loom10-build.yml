@@ -5,6 +5,11 @@ on:
     branches:
       - y900/loom10
   workflow_dispatch:
+    inputs:
+      root_id:
+        description: "Optional hash line (64 hex) for a custom rootfs; see y900-porting flash/arch/make-root-id.sh"
+        required: false
+        type: string
 
 jobs:
   build:
@@ -43,8 +48,14 @@ jobs:
           bindgen --version
 
       - name: Build kernel
+        env:
+          Y900_ROOT_ID_INPUT: ${{ github.event.inputs.root_id }}
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
+          if [ -n "${Y900_ROOT_ID_INPUT:-}" ]; then
+            printf '%s  -\n' "$Y900_ROOT_ID_INPUT" > /tmp/y900-root-id
+            export Y900_ROOT_ID_FILE=/tmp/y900-root-id
+          fi
           bash y900/build-kernel.sh
 
       - name: Upload kernel artifacts

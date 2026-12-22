@@ -74,7 +74,12 @@ fi
 
 ( cd "$stage"; tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - usr/lib/modules | gzip -n > "$OUT/modules.tar.gz" )
 python3 y900/initramfs-early-gpucc.py --ref y900/arch-initramfs-final.cpio.gz --out /tmp/loom10-initramfs-base.cpio.gz
-python3 y900/mkinitramfs.py --ref /tmp/loom10-initramfs-base.cpio.gz --modules "$OUT/modules.tar.gz" --out "$INIT"
+if [[ -n ${Y900_ROOT_ID_FILE:-} ]]; then
+	python3 y900/mkinitramfs.py --ref /tmp/loom10-initramfs-base.cpio.gz --modules "$OUT/modules.tar.gz" \
+		--out "$INIT" --root-id-file "$Y900_ROOT_ID_FILE"
+else
+	python3 y900/mkinitramfs.py --ref /tmp/loom10-initramfs-base.cpio.gz --modules "$OUT/modules.tar.gz" --out "$INIT"
+fi
 
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 Image Image.gz
 cp arch/arm64/boot/Image arch/arm64/boot/Image.gz "$OUT/"

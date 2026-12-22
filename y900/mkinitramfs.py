@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import hashlib
+import re
 from pathlib import Path
 
 
@@ -42,9 +43,17 @@ def main():
     ap.add_argument("--ref", required=True)
     ap.add_argument("--modules", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--root-id-file",
+                    help="replace etc/y900-root-id from this sha256sum line")
     a = ap.parse_args()
 
     root = Path(__file__).resolve().parent
+    root_id = None
+    if a.root_id_file:
+        root_id = Path(a.root_id_file).read_text()
+        if not re.fullmatch(r"[0-9a-f]{64}  -\n", root_id):
+            raise SystemExit("root-id file must be one lowercase sha256sum line: <64 hex>  -")
+        root_id = root_id.encode()
     ref = gzip.decompress(Path(a.ref).read_bytes())
     entries, tail = parse_cpio(ref)
     base = {e['name']: e for e in entries}
@@ -60,7 +69,17 @@ def main():
         if name not in base or not base[name]['data']:
             raise SystemExit(f'missing root-check dependency: {name}')
     trailer = entries[-1]['start']
-    out = bytearray(ref[:trailer])
+    out = bytearray()
+    for e in entries[:-1]:
+        if root_id is not None and e['name'] == 'etc/y900-root-id':
+            hdr = bytearray(e['hdr'])
+            hdr[54:62] = b'%08x' % len(root_id)
+            out += bytes(hdr) + e['namebytes']
+            out += b'\0' * (-len(out) % 4)
+            out += root_id
+            out += b'\0' * (-len(out) % 4)
+        else:
+            out += ref[e['start']:e['end']]
     ino = max(int(e['hdr'][6:14], 16) for e in entries) + 1
     for name, (mode, payload) in additions.items():
         append_file(out, ino, name, mode, payload)
@@ -77,6 +96,9 @@ def main():
         if member['data'] != payload or member['mode'] != 0o100000 | mode:
             raise SystemExit(f'incorrect payload or mode: {name}')
         print(name, hashlib.sha256(payload).hexdigest())
+    if root_id is not None and new_by_name['etc/y900-root-id']['data'] != root_id:
+        raise SystemExit('incorrect payload: etc/y900-root-id')
+    print('etc/y900-root-id', new_by_name['etc/y900-root-id']['data'].decode().strip())
     for dev, (maj, minr) in (("dev/console", (5, 1)), ("dev/null", (1, 3))):
         e = new_by_name.get(dev)
         if not e or (e["mode"] & 0o170000) != 0o020000 or e["rdev"] != (maj, minr):
