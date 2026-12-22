@@ -3071,6 +3071,17 @@ enum dpu_intf_mode dpu_encoder_get_intf_mode(struct drm_encoder *encoder)
 	return INTF_MODE_NONE;
 }
 
+bool dpu_encoder_is_dp(struct drm_encoder *encoder)
+{
+	struct dpu_encoder_virt *dpu_enc;
+
+	if (!encoder)
+		return false;
+
+	dpu_enc = to_dpu_encoder_virt(encoder);
+	return dpu_enc->disp_info.intf_type == INTF_DP;
+}
+
 /**
  * dpu_encoder_helper_get_cwb_mask - get CWB blocks mask for the DPU encoder
  * @phys_enc: Pointer to physical encoder structure

@@ -944,8 +944,6 @@
 	tb522fu_wcd: audio-codec {
 		compatible = "qcom,wcd9390-codec";
 		#sound-dai-cells = <1>;
-		mode-switch;
-		orientation-switch;
 		pinctrl-names = "default";
 		pinctrl-0 = <&tb522fu_wcd_reset>;
 		reset-gpios = <&tlmm 101 GPIO_ACTIVE_LOW>;
@@ -961,12 +959,6 @@
 		/* This board's stock PX rail is 1.8 V, unlike the MTP wiring. */
 		vdd-px-supply = <&vreg_l15b>;
 		vdd-mic-bias-supply = <&vreg_bob1>;
-
-		port {
-			wcd_codec_headset_in: endpoint {
-				remote-endpoint = <&wcd_usbss_headset_out>;
-			};
-		};
 	};
 };
 
@@ -1016,14 +1008,6 @@
 
 				wcd_usbss_sbu_mux: endpoint {
 					remote-endpoint = <&pmic_glink_sbu>;
-				};
-			};
-
-			port@1 {
-				reg = <1>;
-
-				wcd_usbss_headset_out: endpoint {
-					remote-endpoint = <&wcd_codec_headset_in>;
 				};
 			};
 		};

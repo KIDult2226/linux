@@ -1565,6 +1565,13 @@ static int dpu_crtc_check_regdma_color(struct drm_crtc *crtc,
 		return 0;
 	if (!dpu_lutdma_ready(kms->lutdma) || !cstate->num_mixers)
 		return -EIO;
+	/*
+	 * DP may be assigned to LM4-7, which have no DSPP block. Do not reject
+	 * its atomic commits for DRM color properties (e.g. compositor gamma
+	 * LUTs); hardware REGDMA color is simply not programmed for this CRTC.
+	 */
+	if (!cstate->mixers[0].hw_dspp)
+		return 0;
 	for (i = 0; i < cstate->num_mixers; i++) {
 		struct dpu_hw_dspp *dspp = cstate->mixers[i].hw_dspp;
 
@@ -1585,10 +1592,14 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	struct drm_display_mode *mode = &crtc_state->adjusted_mode;
 	struct msm_display_topology topology = {0};
 	struct drm_encoder *drm_enc;
+	bool is_dp = false;
 
-	drm_for_each_encoder_mask(drm_enc, crtc->dev, crtc_state->encoder_mask)
+	drm_for_each_encoder_mask(drm_enc, crtc->dev, crtc_state->encoder_mask) {
 		dpu_encoder_update_topology(drm_enc, &topology, crtc_state->state,
 					    &crtc_state->adjusted_mode);
+		if (dpu_encoder_is_dp(drm_enc))
+			is_dp = true;
+	}
 
 	topology.cwb_enabled = drm_crtc_in_clone_mode(crtc_state);
 
@@ -1626,8 +1637,9 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	else
 		topology.num_lm = 1;
 
-	if (crtc_state->ctm || crtc_state->gamma_lut || crtc_state->degamma_lut ||
-	    dpu_crtc_has_regdma_color(dpu_kms))
+	if (!is_dp && (crtc_state->ctm || crtc_state->gamma_lut ||
+		       crtc_state->degamma_lut ||
+		       dpu_crtc_has_regdma_color(dpu_kms)))
 		topology.num_dspp = topology.num_lm;
 
 	{

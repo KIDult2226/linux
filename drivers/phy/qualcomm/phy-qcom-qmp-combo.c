@@ -5169,8 +5169,10 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	}
 
 	/* The mux still receives Type-C events, even if all PHYs are uninitialized */
-	if (!qmp->init_count)
+	if (!qmp->init_count) {
+		qmp->qmpphy_mode = new_mode;
 		return 0;
+	}
 
 	return qmp_combo_reconfigure_phy(qmp, new_mode);
 }

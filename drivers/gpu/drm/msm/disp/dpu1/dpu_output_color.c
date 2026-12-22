@@ -188,9 +188,20 @@ int dpu_output_color_check(struct drm_crtc_state *state)
 	unsigned int mode = 0;
 	int ret;
 
-	if (!color)
+	if (!color || !state->crtc)
 		return 0;
 	connector = color->connector;
+	/*
+	 * The internal panel converter must only participate in commits for
+	 * the CRTC it is attached to. Calling drm_atomic_get_connector_state()
+	 * from another CRTC's atomic_check drags the panel's CRTC into the
+	 * commit and breaks single-CRTC page flips.
+	 */
+	if (connector->state && connector->state->crtc != state->crtc &&
+	    !drm_atomic_get_new_connector_state(state->state, connector)) {
+		cstate->output_color_mode = 0;
+		return 0;
+	}
 	conn_state = drm_atomic_get_connector_state(state->state, connector);
 	if (IS_ERR(conn_state))
 		return PTR_ERR(conn_state);
