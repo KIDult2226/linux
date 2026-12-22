@@ -157,8 +157,6 @@
 };
 
 &uart7 { status = "disabled"; };
-&usb { qcom,select-utmi-as-pipe-clk; };
-
 &ufs_mem_phy { vdda-phy-supply = <&vreg_l1j_0p91>; vdda-pll-supply = <&vreg_l3g>; };
 &ufs_mem_hc { msi-parent = <&gic_its 0x60>; };
 &ufs_mem_hc { reset-gpios = <&tlmm 215 GPIO_ACTIVE_LOW>; };

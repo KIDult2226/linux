@@ -2627,6 +2627,7 @@ struct qmp_combo {
 	struct mutex phy_mutex;
 	int init_count;
 	enum qmpphy_mode qmpphy_mode;
+	bool dp_seen;
 
 	struct phy *usb_phy;
 	enum phy_mode phy_mode;
@@ -5137,6 +5138,7 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		return 0;
 
 	if (svid == USB_TYPEC_DP_SID) {
+		qmp->dp_seen = true;
 		switch (state->mode) {
 		/* DP Only */
 		case TYPEC_DP_STATE_C:
@@ -5156,6 +5158,16 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	} else {
 		/* No DP SVID => don't care, assume it's just USB3 */
 		new_mode = QMPPHY_MODE_USB3_ONLY;
+		/*
+		 * Boot firmware can briefly report USB-only before the
+		 * DisplayPort SVID notification arrives. Reconfiguring the
+		 * combo PHY then races with DWC3 host startup and leaves the
+		 * xHCI root hub without a SuperSpeed link until a replug.
+		 * Keep the default combo mode until DP has been seen at least
+		 * once.
+		 */
+		if (!qmp->dp_seen)
+			new_mode = QMPPHY_MODE_USB3DP;
 	}
 
 	if (new_mode == qmp->qmpphy_mode) {
@@ -5169,10 +5181,8 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	}
 
 	/* The mux still receives Type-C events, even if all PHYs are uninitialized */
-	if (!qmp->init_count) {
-		qmp->qmpphy_mode = new_mode;
+	if (!qmp->init_count)
 		return 0;
-	}
 
 	return qmp_combo_reconfigure_phy(qmp, new_mode);
 }
