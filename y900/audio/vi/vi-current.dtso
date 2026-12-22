@@ -2,9 +2,9 @@
 /dts-v1/;
 /plugin/;
 
-/* Generated against the running 7.4.0-rc7-tb522fu-loom10 / 0a8890371 FDT
- * (and release y900-loom10-20261219-cam DTB; phandles match). The base FDT
- * has no __symbols__, so existing phandles are numeric. */
+/* Generated against the dpfix DTB
+ * sm8750-lenovo-y900-acm.dtb sha256 b1ee58350ac38a187235a0d9e5af98a89494f45a58a3ba1bda9a0b74a626eb0c.
+ * The base FDT has no __symbols__, so existing phandles are numeric. */
 &{/soc@0/pinctrl@f100000} {
 	vi_sd0: tb522fu-tdm-data0-state {
 		pins = "gpio122";
@@ -19,31 +19,31 @@
 	#size-cells = <0>;
 	dai@29 {
 		reg = <0x29>;
-		clocks = <0x95 0x25 1>;
+		clocks = <0x97 0x25 1>;
 		clock-names = "bclk";
 	};
 };
 
 &{/sound} {
-	pinctrl-0 = <0x17a 0x17b 0x17c &vi_sd0>;
+	pinctrl-0 = <0x183 0x184 0x185 &vi_sd0>;
 	vi-feedback-dai-link {
 		link-name = "Secondary TDM VI Feedback";
 		cpu {
-			sound-dai = <0x17d 0x29>;
+			sound-dai = <0x186 0x29>;
 			dai-tdm-slot-num = <8>;
 			dai-tdm-slot-width = <32>;
 			dai-tdm-slot-tx-mask = <1 1 1 1 1 1 1 1>;
 			dai-tdm-slot-rx-mask = <0>;
 		};
 		codec {
-			sound-dai = <0x181 0x182 0x183 0x184 0x185 0x186>;
+			sound-dai = <0x18a 0x18b 0x18c 0x18d 0x18e 0x18f>;
 			dai-tdm-slot-num = <8>;
 			dai-tdm-slot-width = <32>;
 			dai-tdm-slot-tx-mask = <0>;
 			dai-tdm-slot-rx-mask = <1 1 1 1 1 1 1 1>;
 		};
 		platform {
-			sound-dai = <0x180>;
+			sound-dai = <0x189>;
 		};
 	};
 };

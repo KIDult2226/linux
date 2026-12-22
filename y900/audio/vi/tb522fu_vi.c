@@ -36,11 +36,11 @@ static bool __init missing(const char *path)
 
 static int __init vi_init(void)
 {
-	static const u32 pins[] = { 0x17a, 0x17b, 0x17c };
-	static const u32 cpu[] = { 0x17d, 0x28 };
-	static const u32 codec[] = { 0x181, 0x182, 0x183, 0x184, 0x185, 0x186 };
-	static const u32 platform[] = { 0x180 };
-	static const u32 clocks[] = { 0x95, 0x25, 1 };
+	static const u32 pins[] = { 0x183, 0x184, 0x185 };
+	static const u32 cpu[] = { 0x186, 0x28 };
+	static const u32 codec[] = { 0x18a, 0x18b, 0x18c, 0x18d, 0x18e, 0x18f };
+	static const u32 platform[] = { 0x189 };
+	static const u32 clocks[] = { 0x97, 0x25, 1 };
 	struct platform_device *pdev;
 	struct device_node *np;
 	int id = 0, ret;
