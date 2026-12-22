@@ -47,6 +47,12 @@ echo "ACM serial" > "$g/configs/c.1/strings/0x409/configuration"
 mkdir -p "$g/functions/acm.usb0"
 ln -s "$g/functions/acm.usb0" "$g/configs/c.1/" 2>/dev/null
 
+# DWC3 references the loadable QMP combo USB3 PHY. Load the module set before
+# waiting for the UDC so deferred DWC3 probe can complete and the ACM gadget
+# remains available for the maintenance shell.
+tar -xzf /modules.tar.gz -C / || fail "extract modules"
+modprobe -v phy_qcom_qmp_combo || fail "modprobe phy_qcom_qmp_combo failed"
+
 controller=
 for i in $(seq 1 30); do
     for u in /sys/class/udc/*; do
@@ -62,7 +68,6 @@ echo "$controller" > "$g/UDC" || fail "UDC bind failed"
 [ "$(cat "$g/UDC" 2>/dev/null)" = "$controller" ] || fail "UDC bind readback failed"
 ip link set lo up 2>/dev/null
 
-tar -xzf /modules.tar.gz -C / || fail "extract modules"
 # Adreno SMMU is built in and depends on GPUCC clocks/power domains. GPUCC is
 # a loadable module, so load it here before deferred probe can time out.
 if modprobe -v gpucc_sm8750; then

@@ -101,11 +101,16 @@
 &usb {
  status = "okay";
  dr_mode = "otg";
- maximum-speed = "high-speed";
- phys = <&usb_hsphy>;
- phy-names = "usb2-phy";
+ phys = <&usb_hsphy>, <&usb_dp_qmpphy QMP_USB43DP_USB3_PHY>;
+ phy-names = "usb2-phy", "usb3-phy";
  role-switch-default-mode = "peripheral";
 };
+
+&pmk8550_rtc {
+ nvmem-cells = <&rtc_offset>;
+ nvmem-cell-names = "offset";
+};
+
 &usb_hsphy {
  vdd-supply = <&vreg_l2d>; vdda12-supply = <&vreg_l3g>;
  phys = <&pmih0108_eusb2_repeater>;
@@ -1219,4 +1224,12 @@
 /* Diagnostic only: retain CPU/cluster idle, omit the system SS3 request. */
 &system_pd {
 	/delete-property/ domain-idle-states;
+};
+
+&pmk8550_sdam_2 {
+	rtc_offset: rtc-offset@60 {
+		reg = <0x60 0x4>;
+		/* Keep auto-assigned audio/VI phandles stable for existing overlays. */
+		phandle = <0x300>;
+	};
 };
