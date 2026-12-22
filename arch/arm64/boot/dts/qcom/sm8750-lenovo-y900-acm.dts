@@ -100,11 +100,11 @@
 };
 &usb {
  status = "okay";
- dr_mode = "peripheral";
+ dr_mode = "otg";
  maximum-speed = "high-speed";
  phys = <&usb_hsphy>;
  phy-names = "usb2-phy";
- /delete-property/ usb-role-switch;
+ role-switch-default-mode = "peripheral";
 };
 &usb_hsphy {
  vdd-supply = <&vreg_l2d>; vdda12-supply = <&vreg_l3g>;
