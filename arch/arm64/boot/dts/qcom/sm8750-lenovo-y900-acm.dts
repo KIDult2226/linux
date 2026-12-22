@@ -115,10 +115,13 @@
  vdd18-supply = <&vreg_l15b>; vdd3-supply = <&vreg_l5b>;
  status = "okay";
 };
-&usb_dp_qmpphy { status = "disabled"; };
-&usb_dwc3_hs { /delete-property/ remote-endpoint; };
-&usb_dwc3_ss { /delete-property/ remote-endpoint; };
-&usb_dp_qmpphy_usb_ss_in { /delete-property/ remote-endpoint; };
+&usb_dp_qmpphy {
+	vdda-phy-supply = <&vreg_l2d>;
+	vdda-pll-supply = <&vreg_l3g>;
+	status = "okay";
+};
+&usb_dwc3_hs { remote-endpoint = <&pmic_glink_hs_in>; };
+&usb_dp_qmpphy_out { remote-endpoint = <&pmic_glink_ss_in>; };
 &ufs_mem_hc { status = "okay"; };
 &ufs_mem_phy { status = "okay"; };
 &pcie0 { status = "disabled"; };
@@ -178,6 +181,14 @@
 
 &mdss {
 	status = "okay";
+};
+
+&mdss_dp0 {
+	status = "okay";
+};
+
+&mdss_dp0_out {
+	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000 8100000000>;
 };
 
 &mdss_dsi0 {
@@ -325,10 +336,11 @@
  * pmic-glink -> qcom_battmgr, which is why remoteproc_adsp above must be
  * running before the battery manager can register its power supplies.
  *
- * No usb-c-connector/altmode is described here on purpose: the DWC3 is kept
- * in fixed peripheral mode (the board deletes usb-role-switch) because the
- * NCM/ACM gadget is our only reliable debug channel.  Role switching and
- * UCSI are a separate, later step.
+ * USB-C / DisplayPort alt-mode: UCSI reports cable/role state and the PMIC
+ * GLINK alt-mode channel drives DP enter/exit and HPD; the WCD939x USBSS
+ * switches SBU/AUX, and the QMP combo PHY carries the DP lanes.  The DWC3
+ * stays in fixed USB2 peripheral mode (usb-role-switch deleted) so the
+ * initramfs NCM/ACM debug gadget remains reliable.
  */
 /*
  * The stock ADSP image (adsp.mdt in the "modem" FAT partition) has 60 PT_LOAD
@@ -347,6 +359,47 @@
 		compatible = "qcom,sm8750-pmic-glink", "qcom,sm8550-pmic-glink", "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb3phy_portselect_gpio>;
+		orientation-gpios = <&tlmm 61 GPIO_ACTIVE_HIGH>;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+
+			power-role = "dual";
+			data-role = "dual";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					pmic_glink_hs_in: endpoint {
+						remote-endpoint = <&usb_dwc3_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					pmic_glink_ss_in: endpoint {
+						remote-endpoint = <&usb_dp_qmpphy_out>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					pmic_glink_sbu: endpoint {
+						remote-endpoint = <&wcd_usbss_sbu_mux>;
+					};
+				};
+			};
+		};
 	};
 };
 
@@ -891,6 +944,8 @@
 	tb522fu_wcd: audio-codec {
 		compatible = "qcom,wcd9390-codec";
 		#sound-dai-cells = <1>;
+		mode-switch;
+		orientation-switch;
 		pinctrl-names = "default";
 		pinctrl-0 = <&tb522fu_wcd_reset>;
 		reset-gpios = <&tlmm 101 GPIO_ACTIVE_LOW>;
@@ -906,6 +961,12 @@
 		/* This board's stock PX rail is 1.8 V, unlike the MTP wiring. */
 		vdd-px-supply = <&vreg_l15b>;
 		vdd-mic-bias-supply = <&vreg_bob1>;
+
+		port {
+			wcd_codec_headset_in: endpoint {
+				remote-endpoint = <&wcd_usbss_headset_out>;
+			};
+		};
 	};
 };
 
@@ -928,7 +989,56 @@
 	};
 };
 
+/* Stock redriver candidates: NB7VPQ904M on SE5 @0x1c, PS5169 on SE10 @0x28. */
+&i2c5 {
+	status = "okay";
+};
+
+/* WCD939x USBSS analog/SBU switch for USB-C alt-mode. */
+&i2c3 {
+	status = "okay";
+
+	wcd_usbss: typec-mux@e {
+		compatible = "qcom,wcd9390-usbss";
+		reg = <0x0e>;
+
+		vdd-supply = <&vreg_l15b>;
+
+		mode-switch;
+		orientation-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				wcd_usbss_sbu_mux: endpoint {
+					remote-endpoint = <&pmic_glink_sbu>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				wcd_usbss_headset_out: endpoint {
+					remote-endpoint = <&wcd_codec_headset_in>;
+				};
+			};
+		};
+	};
+};
+
 &tlmm {
+	usb3phy_portselect_gpio: usb3phy-portselect-gpio-state {
+		pins = "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+
 	tb522fu_wcd_reset: tb522fu-wcd-reset-state {
 		pins = "gpio101";
 		function = "gpio";
