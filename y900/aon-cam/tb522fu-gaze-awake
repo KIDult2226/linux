@@ -1,0 +1,883 @@
+#!/usr/bin/python3
+"""Keep Y900 awake using the original QSH AON Tobii gaze sensor.
+
+This replaces the front-camera YuNet polling approximation.  It talks to the
+ADSP QSH camera_gaze sensor through SSC QMI service 0x190, after the
+tb522fu_aon_cam kernel module has set up CSIPHY4/MCLK4/CPAS for the AON path.
+
+The stream is only subscribed while the session is unlocked and the panel is
+on.  A ScreenSaver idle inhibitor is held only while camera_gaze reports a
+valid gaze; it is released after a short no-gaze timeout, on SUSPENDED, or as
+soon as the session is locked / the panel is blanked.
+"""
+from __future__ import annotations
+
+import errno
+import json
+import os
+import pwd
+import shlex
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+try:
+    import dbus
+except Exception as exc:  # pragma: no cover - reported by systemd journal
+    dbus = None
+    DBUS_IMPORT_ERROR = str(exc)
+else:
+    DBUS_IMPORT_ERROR = ""
+
+USER = pwd.getpwuid(os.getuid()).pw_name
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+SESSION_ENV = os.environ.copy()
+SESSION_ENV.setdefault("XDG_RUNTIME_DIR", RUNTIME_DIR)
+SESSION_ENV.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={RUNTIME_DIR}/bus")
+SESSION_ENV.setdefault("HOME", pwd.getpwuid(os.getuid()).pw_dir)
+
+DMS_CMD = shlex.split(os.environ.get("LENOVO_ATTENTION_DMS_CMD",
+                                     "/usr/bin/dms ipc call lock status"))
+BACKLIGHT = Path(os.environ.get("LENOVO_ATTENTION_BACKLIGHT",
+                                "/sys/class/backlight/ktz8866-backlight/actual_brightness"))
+AON_MODULE = Path("/sys/module/tb522fu_aon_cam")
+AON_POWER_DEV = Path(os.environ.get("Y900_AON_POWER_DEV", "/dev/tb522fu-aon-cam"))
+
+_CONFIG_BASE = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+GAZE_CONFIG_PATH = _CONFIG_BASE / "tb522fu-aon-gaze" / "settings.json"
+STATUS_DIR = Path(RUNTIME_DIR) / "tb522fu-gaze-awake"
+STATUS_PATH = STATUS_DIR / "status.json"
+
+
+def load_gaze_timeout():
+    default = float(os.environ.get("Y900_GAZE_TIMEOUT", "3.0"))
+    try:
+        data = json.loads(GAZE_CONFIG_PATH.read_text())
+        value = float(data.get("release_timeout_s", default))
+    except Exception:
+        value = default
+    return max(1.0, min(30.0, value))
+
+
+GAZE_TIMEOUT = load_gaze_timeout()
+GAZE_PERIOD_MS = max(20, int(os.environ.get("Y900_GAZE_PERIOD_MS", "100"), 0))
+GAZE_EVENT_MASK = int(os.environ.get("Y900_GAZE_EVENT_MASK", "7"), 0)
+GAZE_CAL_STATUS = int(os.environ.get("Y900_GAZE_CAL_STATUS", "0"), 0)
+DEBUG = os.environ.get("Y900_GAZE_DEBUG", "0") not in ("0", "", "false", "no")
+
+AF_QIPCRTR = getattr(socket, "AF_QIPCRTR", 42)
+QRTR_LOCAL_NODE = 1
+QRTR_PORT_CTRL = 0xFFFFFFFE
+QRTR_TYPE_NEW_SERVER = 4
+QRTR_TYPE_NEW_LOOKUP = 10
+
+SSC_SERVICE_ID = 0x190
+SSC_CONTROL_MSG_ID = 0x0020
+SSC_REPORT_LARGE_MSG_ID = 0x0022
+SSC_REPORT_SMALL_MSG_ID = 0x0021
+
+MSG_REQUEST_SUID = 512
+MSG_SUID_OR_CONFIG = 768
+SSC_SUID_UID_LOW = 0xABABABABABABABAB
+SSC_SUID_UID_HIGH = 0xABABABABABABABAB
+
+HS_INIT = 576
+HS_INIT_ACK = 832
+HS_RELEASE = 577
+HS_RELEASE_ACK = 833
+
+GAZE_MSGID_EVENT = 978
+GAZE_MSGID_SUBSCRIBE = 720
+GAZE_MSGID_SUBSCRIBE_ACK = 976
+GAZE_MSGID_UNSUBSCRIBE = 721
+GAZE_MSGID_UNSUBSCRIBE_ACK = 977
+
+GAZE_EVENT_DETECTED = 1
+GAZE_EVENT_SUSPENDED = 2
+GAZE_EVENT_RESUMED = 4
+
+stop_requested = False
+
+
+def log(message):
+    try:
+        print(f"tb522fu-gaze-awake: {message}", flush=True)
+    except Exception:
+        pass
+
+
+def varint(n):
+    n &= (1 << 64) - 1
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def read_varint(data, i):
+    shift = val = 0
+    while True:
+        if i >= len(data):
+            raise ValueError("truncated varint")
+        b = data[i]
+        i += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, i
+        shift += 7
+        if shift > 70:
+            raise ValueError("varint too long")
+
+
+def pb_parse(data):
+    fields = []
+    i = 0
+    while i < len(data):
+        key, i = read_varint(data, i)
+        field, wire = key >> 3, key & 7
+        if field == 0:
+            raise ValueError("field 0")
+        if wire == 0:
+            val, i = read_varint(data, i)
+        elif wire == 1:
+            if i + 8 > len(data):
+                raise ValueError("truncated fixed64")
+            val = struct.unpack_from("<Q", data, i)[0]
+            i += 8
+        elif wire == 2:
+            ln, i = read_varint(data, i)
+            if i + ln > len(data):
+                raise ValueError("truncated bytes")
+            val = data[i:i + ln]
+            i += ln
+        elif wire == 5:
+            if i + 4 > len(data):
+                raise ValueError("truncated fixed32")
+            val = struct.unpack_from("<I", data, i)[0]
+            i += 4
+        else:
+            raise ValueError(f"wire {wire}")
+        fields.append((field, wire, val))
+    return fields
+
+
+def pb_varint(field, value):
+    return varint(field << 3) + varint(value)
+
+
+def pb_bytes(field, value):
+    return varint((field << 3) | 2) + varint(len(value)) + value
+
+
+def pb_string(field, value):
+    return pb_bytes(field, value.encode())
+
+
+def pb_fixed32(field, value):
+    return varint((field << 3) | 5) + struct.pack("<I", value & 0xFFFFFFFF)
+
+
+def pb_fixed64(field, value):
+    return varint((field << 3) | 1) + struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF)
+
+
+def encode_uid(low, high):
+    return pb_fixed64(1, low) + pb_fixed64(2, high)
+
+
+def decode_uid(data):
+    fields = pb_parse(data)
+    low = next((v for f, w, v in fields if f == 1 and w == 1), 0)
+    high = next((v for f, w, v in fields if f == 2 and w == 1), 0)
+    return int(low), int(high)
+
+
+def encode_client_request(uid_low, uid_high, msg_id, request_msg):
+    config = pb_varint(1, 1) + pb_varint(2, 0)  # APSS / wakeup
+    body = pb_bytes(2, request_msg) if request_msg is not None else b""
+    return (pb_bytes(1, encode_uid(uid_low, uid_high)) +
+            pb_fixed32(2, msg_id) +
+            pb_bytes(3, config) +
+            pb_bytes(4, body))
+
+
+def qmi_tlv(t, value):
+    return bytes([t]) + struct.pack("<H", len(value)) + value
+
+
+def qmi_control_request(txid, protobuf):
+    tlvs = (qmi_tlv(0x10, b"\x01") +
+            qmi_tlv(0x01, struct.pack("<H", len(protobuf)) + protobuf))
+    return struct.pack("<BHHH", 0, txid & 0xFFFF, SSC_CONTROL_MSG_ID, len(tlvs)) + tlvs
+
+
+def qmi_parse(data):
+    if len(data) < 7:
+        return None
+    msg_type, txid, msg_id, mlen = struct.unpack_from("<BHHH", data, 0)
+    body = data[7:7 + mlen] if mlen <= len(data) - 7 else data[7:]
+    tlvs = {}
+    i = 0
+    while i + 3 <= len(body):
+        t = body[i]
+        ln = struct.unpack_from("<H", body, i + 1)[0]
+        v = body[i + 3:i + 3 + ln]
+        if len(v) != ln:
+            break
+        tlvs.setdefault(t, []).append(v)
+        i += 3 + ln
+    return {"msg_type": msg_type, "txid": txid, "msg_id": msg_id, "tlvs": tlvs}
+
+
+def qmi_unwrap(tlv):
+    if len(tlv) >= 2:
+        n = struct.unpack_from("<H", tlv, 0)[0]
+        if n == len(tlv) - 2:
+            return tlv[2:2 + n]
+    return tlv
+
+
+def qmi_ok(reply):
+    if not reply or reply["msg_type"] != 2 or reply["msg_id"] != SSC_CONTROL_MSG_ID:
+        return False, "not a control response"
+    r = reply["tlvs"].get(0x02)
+    if r and len(r[0]) >= 4:
+        res, err = struct.unpack_from("<HH", r[0], 0)
+        if res != 0:
+            return False, f"result={res} error={err:#x}"
+    return True, "ok"
+
+
+def decode_client_response(data):
+    fields = pb_parse(data)
+    uid = decode_uid(next((v for f, w, v in fields if f == 1 and w == 2), b""))
+    bodies = []
+    for f, w, raw in fields:
+        if f != 2 or w != 2:
+            continue
+        bf = pb_parse(raw)
+        msg_id = next((v for f2, w2, v in bf if f2 == 1 and w2 == 5), 0)
+        timestamp = next((v for f2, w2, v in bf if f2 == 2 and w2 == 1), 0)
+        msg = next((v for f2, w2, v in bf if f2 == 3 and w2 == 2), b"")
+        bodies.append({"msg_id": int(msg_id), "timestamp": int(timestamp), "payload": msg})
+    return uid, bodies
+
+
+def decode_suid_response(data):
+    fields = pb_parse(data)
+    dtype = next((v for f, w, v in fields if f == 1 and w == 2), b"").decode(
+        "utf-8", "replace").rstrip("\x00")
+    uids = [decode_uid(v) for f, w, v in fields if f == 2 and w == 2]
+    return dtype, uids
+
+
+def decode_attrs(data):
+    attrs = {}
+    for f, w, raw in pb_parse(data):
+        if f != 1 or w != 2:
+            continue
+        af = pb_parse(raw)
+        aid = next((v for f2, w2, v in af if f2 == 1 and w2 == 0), None)
+        va = next((v for f2, w2, v in af if f2 == 2 and w2 == 2), b"")
+        vals = []
+        for ff, ww, vv in pb_parse(va) if va else []:
+            if ff == 1 and ww == 2:
+                vals.append(vv)
+        attrs[aid] = vals
+    return attrs
+
+
+def encode_handshake_init(sensor_name="og0ve", slot_id=4):
+    return (pb_string(1, sensor_name) + pb_varint(2, 0) +
+            pb_varint(3, slot_id) + pb_bytes(4, b""))
+
+
+def encode_gaze_subscribe(event_mask=GAZE_EVENT_MASK, delivery_mode=1,
+                          delivery_period=GAZE_PERIOD_MS, detections=1,
+                          cal_status=GAZE_CAL_STATUS):
+    # libqshcamera qsh_camera_gaze_subscribe fields:
+    # 1 event mask, 2 delivery mode, 3 detections/delivery, 4 period ms,
+    # 5 has-delivery-period, 6 enum, 7 int64, 13 calibration status.
+    return (pb_varint(1, event_mask) + pb_varint(2, delivery_mode) +
+            pb_varint(3, detections) + pb_varint(4, delivery_period) +
+            pb_varint(13, cal_status))
+
+
+def parse_gaze_event(payload):
+    fields = pb_parse(payload)
+    event = {"type": None, "timestamp": None, "width": None, "height": None,
+             "infos": []}
+    for f, w, v in fields:
+        if f == 1 and w == 0:
+            event["type"] = int(v)
+        elif f == 2 and w == 0:
+            event["timestamp"] = int(v)
+        elif f == 3 and w == 0:
+            event["width"] = int(v)
+        elif f == 4 and w == 0:
+            event["height"] = int(v)
+        elif f == 5 and w == 2:
+            info = {"valid": 0, "timestamp": None, "x": None, "y": None}
+            for ff, ww, vv in pb_parse(v):
+                if ff == 1 and ww == 0:
+                    info["valid"] = int(vv)
+                elif ff == 2 and ww == 0:
+                    info["timestamp"] = int(vv)
+                elif ff == 3 and ww == 5:
+                    info["x"] = struct.unpack("<f", struct.pack("<I", vv))[0]
+                elif ff == 4 and ww == 5:
+                    info["y"] = struct.unpack("<f", struct.pack("<I", vv))[0]
+            event["infos"].append(info)
+    return event
+
+
+def _run(command, timeout=2.0):
+    try:
+        return subprocess.run(command, capture_output=True, text=True,
+                              timeout=timeout, env=SESSION_ENV)
+    except Exception:
+        return None
+
+
+def display_on():
+    try:
+        return int(BACKLIGHT.read_text().strip()) > 1
+    except Exception:
+        # No backlight node (e.g. test environment): do not block startup.
+        return True
+
+
+def dms_lock_state():
+    proc = _run(DMS_CMD, timeout=2.5)
+    if proc is None or proc.returncode != 0:
+        return None
+    text = proc.stdout.strip()
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        return json.loads(text[start:])
+    except Exception:
+        return None
+
+
+def session_allowed():
+    if stop_requested or not display_on():
+        return False
+    state = dms_lock_state()
+    if state is None:
+        # Fail closed if DMS cannot confirm the lock state.
+        return False
+    if state.get("sessionLockLocked") or state.get("loginctlLocked") or state.get("panelBlanked"):
+        return False
+    return True
+
+
+class ScreenSaverInhibitor:
+    def __init__(self):
+        self.bus = None
+        self.iface = None
+        self.cookie = None
+
+    def _connect(self):
+        if self.iface is not None:
+            return True
+        if dbus is None:
+            return False
+        try:
+            self.bus = dbus.SessionBus()
+            obj = self.bus.get_object("org.freedesktop.ScreenSaver", "/ScreenSaver")
+            self.iface = dbus.Interface(obj, "org.freedesktop.ScreenSaver")
+            return True
+        except Exception:
+            self.bus = None
+            self.iface = None
+            return False
+
+    def acquire(self):
+        if self.cookie is not None:
+            return True
+        if not self._connect():
+            return False
+        try:
+            self.cookie = dbus.UInt32(self.iface.Inhibit("lenovoExtras", "注视不息屏"))
+            return True
+        except Exception:
+            self.cookie = None
+            self.iface = None
+            self.bus = None
+            return False
+
+    def release(self):
+        if self.cookie is None:
+            return
+        try:
+            self.iface.UnInhibit(self.cookie)
+        except Exception:
+            pass
+        self.cookie = None
+        self.iface = None
+        self.bus = None
+
+
+class SscClient:
+    def __init__(self, timeout=3.0):
+        self.sock = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM, 0)
+        self.sock.bind((QRTR_LOCAL_NODE, 0))
+        self.server = None
+        self.txid = 0
+        self.timeout = timeout
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def lookup(self, service=SSC_SERVICE_ID):
+        self.sock.sendto(struct.pack("<IIIII", QRTR_TYPE_NEW_LOOKUP, service, 0, 0, 0),
+                         (QRTR_LOCAL_NODE, QRTR_PORT_CTRL))
+        end = time.monotonic() + self.timeout
+        while True:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("QRTR SSC lookup timeout")
+            self.sock.settimeout(min(0.2, rem))
+            try:
+                data, addr = self.sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    continue
+                raise
+            if len(data) >= 20 and addr[1] == QRTR_PORT_CTRL:
+                cmd, svc, inst, node, port = struct.unpack_from("<IIIII", data, 0)
+                if cmd == QRTR_TYPE_NEW_SERVER and svc == service and port:
+                    self.server = (node, port)
+                    return
+
+    def send(self, uid, msg_id, payload):
+        if self.server is None:
+            raise RuntimeError("no SSC server")
+        pb = encode_client_request(uid[0], uid[1], msg_id, payload)
+        self.txid = (self.txid + 1) & 0xFFFF or 1
+        self.sock.sendto(qmi_control_request(self.txid, pb), self.server)
+
+    def _recv_bodies(self, timeout):
+        end = time.monotonic() + timeout
+        while True:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                return None
+            self.sock.settimeout(min(0.2, rem))
+            try:
+                data, addr = self.sock.recvfrom(65536)
+            except socket.timeout:
+                continue
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    continue
+                raise
+            if addr != self.server:
+                continue
+            r = qmi_parse(data)
+            if not r:
+                continue
+            if r["msg_type"] == 2 and r["msg_id"] == SSC_CONTROL_MSG_ID:
+                ok, why = qmi_ok(r)
+                if not ok:
+                    raise RuntimeError(f"QMI control error: {why}")
+                continue
+            if r["msg_id"] not in (SSC_REPORT_LARGE_MSG_ID, SSC_REPORT_SMALL_MSG_ID):
+                continue
+            t = r["tlvs"].get(0x02)
+            if not t:
+                continue
+            try:
+                ruid, bodies = decode_client_response(qmi_unwrap(t[0]))
+            except ValueError:
+                continue
+            return ruid, bodies
+
+    def request(self, uid, msg_id, payload, expect_msg_id, timeout=None):
+        timeout = self.timeout if timeout is None else timeout
+        self.send(uid, msg_id, payload)
+        end = time.monotonic() + timeout
+        while True:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError(f"response timeout for msg {msg_id}")
+            got = self._recv_bodies(rem)
+            if got is None:
+                raise TimeoutError(f"response timeout for msg {msg_id}")
+            ruid, bodies = got
+            if ruid != uid:
+                continue
+            for b in bodies:
+                if b["msg_id"] == expect_msg_id:
+                    return b
+
+    def wait_for(self, uid, expect_msg_id, timeout):
+        end = time.monotonic() + timeout
+        while True:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                return None
+            got = self._recv_bodies(rem)
+            if got is None:
+                return None
+            ruid, bodies = got
+            if ruid != uid:
+                continue
+            for b in bodies:
+                if b["msg_id"] == expect_msg_id:
+                    return b
+
+    def read_sensor_bodies(self, timeout):
+        got = self._recv_bodies(timeout)
+        return got
+
+
+def _check_status(body, name):
+    try:
+        fields = pb_parse(body["payload"])
+    except ValueError:
+        return None
+    status = next((v for f, w, v in fields if f == 1 and w == 0), None)
+    if status is None:
+        return None
+    if status != 0:
+        raise RuntimeError(f"{name} failed with status {status}")
+    return status
+
+
+def lookup_uid(client, data_type):
+    req = pb_string(1, data_type) + pb_varint(2, 0) + pb_varint(3, 0)
+    body = client.request((SSC_SUID_UID_LOW, SSC_SUID_UID_HIGH),
+                          MSG_REQUEST_SUID, req, MSG_SUID_OR_CONFIG)
+    dt, uids = decode_suid_response(body["payload"])
+    if dt != data_type or not uids:
+        raise RuntimeError(f"SUID {data_type!r} not found (got {dt!r})")
+    return uids[0]
+
+
+class AonGazeSession:
+    def __init__(self):
+        self.client = None
+        self.uid_hs = None
+        self.uid_gaze = None
+        self.subscribed = False
+
+    def start(self):
+        if not AON_MODULE.exists():
+            raise RuntimeError("tb522fu_aon_cam module is not loaded")
+        c = SscClient(timeout=3.0)
+        self.client = c
+        try:
+            c.lookup()
+            self.uid_hs = lookup_uid(c, "camera_handshake")
+            self.uid_gaze = lookup_uid(c, "camera_gaze")
+
+            # Clear a subscription left behind by an abnormally terminated client.
+            try:
+                c.send(self.uid_gaze, GAZE_MSGID_UNSUBSCRIBE, b"")
+                c.wait_for(self.uid_gaze, GAZE_MSGID_UNSUBSCRIBE_ACK, 0.4)
+            except Exception:
+                pass
+
+            c.send(self.uid_hs, HS_INIT, encode_handshake_init("og0ve", 4))
+            body = c.wait_for(self.uid_hs, HS_INIT_ACK, 3.0)
+            if body is None:
+                raise RuntimeError("handshake INIT ACK timeout")
+            _check_status(body, "handshake INIT")
+
+            c.send(self.uid_hs, HS_RELEASE, pb_varint(1, 0))
+            body = c.wait_for(self.uid_hs, HS_RELEASE_ACK, 3.0)
+            if body is None:
+                raise RuntimeError("handshake RELEASE ACK timeout")
+            _check_status(body, "handshake RELEASE")
+
+            c.send(self.uid_gaze, GAZE_MSGID_SUBSCRIBE, encode_gaze_subscribe())
+            body = c.wait_for(self.uid_gaze, GAZE_MSGID_SUBSCRIBE_ACK, 3.0)
+            if body is None:
+                raise RuntimeError("gaze SUBSCRIBE ACK timeout")
+            _check_status(body, "gaze SUBSCRIBE")
+            self.subscribed = True
+        except Exception:
+            self.stop()
+            raise
+
+    def poll(self, timeout=0.25):
+        if self.client is None:
+            return []
+        got = self.client.read_sensor_bodies(timeout)
+        if got is None:
+            return []
+        ruid, bodies = got
+        events = []
+        if ruid != self.uid_gaze:
+            return events
+        for b in bodies:
+            if b["msg_id"] == GAZE_MSGID_EVENT:
+                try:
+                    events.append(parse_gaze_event(b["payload"]))
+                except ValueError:
+                    if DEBUG:
+                        log("unparseable gaze event")
+        return events
+
+    def stop(self):
+        if self.client is not None:
+            if self.subscribed and self.uid_gaze is not None:
+                try:
+                    self.client.send(self.uid_gaze, GAZE_MSGID_UNSUBSCRIBE, b"")
+                    try:
+                        self.client.wait_for(self.uid_gaze, GAZE_MSGID_UNSUBSCRIBE_ACK, 0.8)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            self.client.close()
+        self.client = None
+        self.subscribed = False
+        self.uid_hs = None
+        self.uid_gaze = None
+
+
+class GazeAwakeDaemon:
+    def __init__(self):
+        self.inhibitor = ScreenSaverInhibitor()
+        self.session = None
+        self.power_fd = None
+        self.held = False
+        self.last_valid_gaze = 0.0
+        self.last_session_check = 0.0
+        self.session_ok = False
+        self.service_state = "starting"
+        self.last_error = ""
+        self.status_last_write = 0.0
+
+    def write_status(self, force=False):
+        now = time.monotonic()
+        if not force and now - self.status_last_write < 1.0:
+            return
+        age = (now - self.last_valid_gaze) if self.last_valid_gaze > 0.0 else None
+        gaze_detected = age is not None and age <= GAZE_TIMEOUT
+        data = {
+            "version": 1,
+            "updated_at": round(time.time(), 3),
+            "service_state": self.service_state,
+            "powered": self.power_fd is not None,
+            "gaze_detected": bool(gaze_detected),
+            "inhibitor_held": bool(self.held),
+            "release_timeout_s": GAZE_TIMEOUT,
+            "last_valid_gaze_age_s": None if age is None else round(age, 3),
+            "last_error": self.last_error,
+        }
+        try:
+            STATUS_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = STATUS_PATH.with_name(STATUS_PATH.name + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            try:
+                os.chmod(tmp, 0o644)
+            except OSError:
+                pass
+            os.replace(tmp, STATUS_PATH)
+        except OSError:
+            pass
+        self.status_last_write = now
+
+    def release_power(self):
+        if self.power_fd is None:
+            return
+        try:
+            os.close(self.power_fd)
+        except OSError:
+            pass
+        self.power_fd = None
+        log("AON camera power released")
+
+    def stop_stream(self, reason):
+        had_stream = self.session is not None
+        if self.session is not None:
+            self.session.stop()
+            self.session = None
+            # Let the ADSP/QSH stop the camera stream before releasing AP clocks.
+            time.sleep(0.05)
+        had_power = self.power_fd is not None
+        self.release_power()
+        if had_stream or had_power:
+            log(f"AON gaze stream stopped ({reason})")
+        if self.held:
+            self.inhibitor.release()
+            self.held = False
+            log("idle inhibitor released")
+        self.last_valid_gaze = 0.0
+        if reason in ("shutdown", "exit"):
+            self.service_state = "stopped"
+        elif reason == "stream error":
+            self.service_state = "error"
+        else:
+            self.service_state = "waiting"
+        self.write_status(force=True)
+
+    def handle_events(self, events):
+        now = time.monotonic()
+        for ev in events:
+            etype = ev["type"]
+            valid_any = any(i.get("valid") for i in ev["infos"])
+            if DEBUG:
+                log(f"gaze event type={etype} infos={len(ev['infos'])} valid_any={valid_any} "
+                    f"w={ev['width']} h={ev['height']}")
+            if etype == GAZE_EVENT_DETECTED:
+                if valid_any:
+                    self.last_valid_gaze = now
+            elif etype == GAZE_EVENT_SUSPENDED:
+                self.last_valid_gaze = 0.0
+            elif etype == GAZE_EVENT_RESUMED:
+                pass
+            elif valid_any:
+                self.last_valid_gaze = now
+
+    def loop(self):
+        log("started")
+        self.write_status(force=True)
+        while not stop_requested:
+            now = time.monotonic()
+            if now - self.last_session_check >= 1.0:
+                self.last_session_check = now
+                self.session_ok = session_allowed()
+
+            if not self.session_ok:
+                if self.session is not None or self.held or self.power_fd is not None:
+                    reason = ("shutdown" if stop_requested else
+                              "session locked, panel off, or DMS unavailable")
+                    self.stop_stream(reason)
+                if stop_requested:
+                    break
+                if self.service_state != "waiting" or self.last_error:
+                    self.service_state = "waiting"
+                    self.last_error = ""
+                    self.write_status(force=True)
+                else:
+                    self.write_status()
+                time.sleep(1.0)
+                continue
+
+            if self.session is None:
+                if not AON_MODULE.exists():
+                    log("waiting for tb522fu_aon_cam kernel module")
+                    self.service_state = "error"
+                    self.last_error = "AON 内核模块未加载(tb522fu_aon_cam)"
+                    self.write_status(force=True)
+                    time.sleep(1.0)
+                    continue
+                if dbus is None:
+                    log(f"python dbus unavailable: {DBUS_IMPORT_ERROR}")
+                    self.service_state = "error"
+                    self.last_error = f"python dbus unavailable: {DBUS_IMPORT_ERROR}"
+                    self.write_status(force=True)
+                    time.sleep(2.0)
+                    continue
+                if self.power_fd is None:
+                    try:
+                        self.power_fd = os.open(AON_POWER_DEV, os.O_RDONLY | os.O_CLOEXEC)
+                        log("AON camera power acquired")
+                    except OSError as exc:
+                        log(f"AON camera power open failed: {exc}")
+                        self.service_state = "error"
+                        self.last_error = f"AON camera power open failed: {exc}"
+                        self.write_status(force=True)
+                        time.sleep(1.5)
+                        continue
+                self.service_state = "starting"
+                self.last_error = ""
+                self.write_status(force=True)
+                try:
+                    self.session = AonGazeSession()
+                    self.session.start()
+                    self.last_valid_gaze = 0.0
+                    self.service_state = "streaming"
+                    self.last_error = ""
+                    self.write_status(force=True)
+                    log("AON gaze stream started")
+                except Exception as exc:
+                    log(f"AON gaze start failed: {exc}")
+                    if self.session is not None:
+                        self.session.stop()
+                        self.session = None
+                    self.release_power()
+                    self.service_state = "error"
+                    self.last_error = str(exc)
+                    self.write_status(force=True)
+                    time.sleep(1.5)
+                    continue
+
+            try:
+                events = self.session.poll(0.25)
+            except Exception as exc:
+                log(f"AON gaze stream error: {exc}")
+                self.last_error = str(exc)
+                self.stop_stream("stream error")
+                time.sleep(1.0)
+                continue
+
+            if events:
+                self.handle_events(events)
+
+            # Re-check session state promptly after events too.
+            now = time.monotonic()
+            if now - self.last_session_check >= 1.0:
+                self.last_session_check = now
+                self.session_ok = session_allowed()
+                if not self.session_ok:
+                    self.stop_stream("session locked, panel off, or DMS unavailable")
+                    continue
+
+            gazing = (self.last_valid_gaze > 0.0 and
+                      (now - self.last_valid_gaze) <= GAZE_TIMEOUT)
+            if gazing and not self.held:
+                if self.inhibitor.acquire():
+                    self.held = True
+                    log("valid gaze; idle inhibitor acquired")
+                    self.write_status(force=True)
+                else:
+                    log("valid gaze, but ScreenSaver inhibitor failed")
+            elif not gazing and self.held:
+                self.inhibitor.release()
+                self.held = False
+                log("gaze lost or timed out; idle inhibitor released")
+                self.write_status(force=True)
+            self.write_status()
+
+        self.stop_stream("shutdown")
+        log("stopped")
+
+
+def handle_signal(_sig, _frame):
+    global stop_requested
+    stop_requested = True
+
+
+def main():
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+    daemon = GazeAwakeDaemon()
+    try:
+        daemon.loop()
+    finally:
+        daemon.stop_stream("exit")
+
+
+if __name__ == "__main__":
+    main()

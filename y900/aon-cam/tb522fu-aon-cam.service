@@ -1,0 +1,17 @@
+[Unit]
+Description=Prepare TB522FU AON camera PHY/MCLK for original QSH gaze
+ConditionPathExists=/etc/y900-arch-root
+After=multi-user.target sysinit.target systemd-modules-load.service tb522fu-hexagonrpcd.service
+Before=graphical.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/grep -Fxq lenovo-tb522fu /etc/tb522fu/board
+ExecStart=/usr/bin/modprobe -a camcc_sm8750 cambistmclkcc_sm8750 qcom_camss
+ExecStart=/usr/bin/udevadm wait --timeout=8 /dev/media/by-path/platform-ad27000.isp-media-controller
+ExecStart=/usr/bin/modprobe tb522fu_aon_cam
+ExecStop=/usr/bin/modprobe -r tb522fu_aon_cam
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,64 @@
+# Sourced by /init in a set -eu subshell before the first mount of userdata.
+export PATH=/bin:/usr/bin LC_ALL=C
+
+check_device() {
+    dev=$1
+    node=$2
+    [ -b "$dev" ] && [ ! -L "$dev" ] || exit 10
+    number=$(cat "$node/dev")
+    [ "$(stat -c '%t:%T' "$dev")" = "$(printf '%x:%x' "${number%:*}" "${number#*:}")" ] || exit 11
+    grep -qx 'PARTNAME=userdata' "$node/uevent" || exit 12
+    grep -qx 'PARTN=16' "$node/uevent" || exit 12
+    [ "$(cat "$node/start")" = 51590464 ] || exit 13
+    [ "$(cat "$node/size")" = 939379352 ] || exit 14
+    [ -d "$node/holders" ] && [ -z "$(ls -A "$node/holders")" ] || exit 15
+    [ ! -e /sys/fs/ext4/sda16 ] || exit 16
+    awk -v id="$number" '$3 == id { mounted=1 } END { exit (!NR || mounted) }' /proc/self/mountinfo || exit 16
+    part=$(sed -n 's/^PARTUUID=//p' "$node/uevent")
+    [ -n "$part" ] || exit 17
+}
+
+check_identity() {
+    # Match this installation's GPT partition and ext4 UUID as a pair.
+    [ "$(hexdump -s 1080 -n 2 -e '1/1 "%02x"' "$1")" = 53ef ] || exit 20
+    uuid=$(hexdump -v -s 1128 -n 16 -e '1/1 "%02x"' "$1")
+    printf '%s %s\n' "$part" "$uuid" | sha256sum | cmp - /etc/y900-root-id || exit 21
+    [ "$(hexdump -v -s 1144 -n 16 -e '1/1 "%02x"' "$1")" = 61726368000000000000000000000000 ] || exit 22
+    # Catastrophic mode reads the marker without requiring healthy bitmaps.
+    debugfs -c -R 'cat /etc/y900-arch-root' "$1" > /run/root-marker
+    cmp /etc/y900-arch-root /run/root-marker || exit 23
+}
+
+clean_superblock() {
+    # EXT4_VALID_FS, !RECOVER, !ORPHAN_PRESENT, and an empty old orphan list.
+    [ "$(hexdump -s 1082 -n 2 -e '1/2 "%u"' "$1")" = 1 ] || return 1
+    incompat=$(hexdump -s 1120 -n 4 -e '1/4 "%u"' "$1")
+    rocompat=$(hexdump -s 1124 -n 4 -e '1/4 "%u"' "$1")
+    [ -n "$incompat" ] && [ -n "$rocompat" ] &&
+        [ $((incompat & 4)) -eq 0 ] && [ $((rocompat & 65536)) -eq 0 ] &&
+        [ "$(hexdump -s 1256 -n 4 -e '1/4 "%u"' "$1")" = 0 ]
+}
+
+check_filesystem() {
+    check_identity "$1"
+    echo 'identity=ok offline=1'
+    recheck=0
+    clean_superblock "$1" || recheck=1
+    rc=0
+    e2fsck -p -E no_optimize_extents "$1" </dev/null || rc=$?
+    echo "automatic-check=$rc"
+    case $rc in
+        0) ;;
+        1) recheck=1 ;;
+        *) exit "$rc" ;;
+    esac
+    # Journal replay alone can return 0. A read-only pass skips replay, so
+    # it must never be used to clear an outstanding recovery requirement.
+    clean_superblock "$1" || exit 24
+    if [ "$recheck" = 1 ]; then
+        e2fsck -fn -E no_optimize_extents "$1" </dev/null
+        echo 'read-only-recheck=0'
+    fi
+    check_identity "$1"
+    echo 'root-ready=1'
+}

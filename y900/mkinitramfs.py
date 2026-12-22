@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
-"""Replace modules.tar.gz inside a newc initramfs, preserving everything else.
-
-Usage: mkinitramfs.py --ref loom7/initramfs.cpio.gz --modules modules.tar.gz \
-                      --out initramfs.cpio.gz
-
-The reference is the loom7 candidate initramfs (base user space + loom7
-modules).  Only the modules.tar.gz member changes; init, busybox, /dev nodes,
-permissions and every other entry stay byte-identical.  The output is gzipped
-with mtime 0.
-"""
+"""Pack the loom10 boot scripts and matching modules into the ARM64 base."""
 import argparse
 import gzip
 import hashlib
-import io
-import struct
-import sys
+from pathlib import Path
 
 
 def parse_cpio(data):
@@ -38,6 +27,16 @@ def parse_cpio(data):
             return entries, data[i:]
 
 
+def append_file(out, ino, name, mode, payload):
+    path = name.encode() + b'\0'
+    fields = (ino, 0o100000 | mode, 0, 0, 1, 0, len(payload),
+              0, 0, 0, 0, len(path), 0)
+    out += b'070701' + b''.join(b'%08x' % n for n in fields) + path
+    out += b'\0' * (-len(out) % 4)
+    out += payload
+    out += b'\0' * (-len(out) % 4)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ref", required=True)
@@ -45,57 +44,46 @@ def main():
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
-    ref_gz = open(a.ref, "rb").read()
-    ref = gzip.decompress(ref_gz)
-    newmod = open(a.modules, "rb").read()
+    root = Path(__file__).resolve().parent
+    ref = gzip.decompress(Path(a.ref).read_bytes())
     entries, tail = parse_cpio(ref)
-    by_name = {e["name"]: e for e in entries}
-    if "modules.tar.gz" not in by_name:
-        raise SystemExit("reference has no modules.tar.gz")
-    if "init" not in by_name:
-        raise SystemExit("reference has no init")
-    orig_init = by_name["init"]["data"]
+    base = {e['name']: e for e in entries}
+    additions = {
+        'init': (0o755, (root / 'init').read_bytes()),
+        'check-root': (0o644, (root / 'check-root').read_bytes()),
+        'modules.tar.gz': (0o644, Path(a.modules).read_bytes()),
+    }
+    if len(base) != len(entries) or additions.keys() & base.keys():
+        raise SystemExit('duplicate members or obsolete initramfs base')
+    for name in ('etc/y900-arch-root', 'etc/y900-root-id', 'etc/e2fsck.conf',
+                 'usr/bin/debugfs', 'usr/bin/e2fsck', 'usr/lib/ld-linux-aarch64.so.1'):
+        if name not in base or not base[name]['data']:
+            raise SystemExit(f'missing root-check dependency: {name}')
+    trailer = entries[-1]['start']
+    out = bytearray(ref[:trailer])
+    ino = max(int(e['hdr'][6:14], 16) for e in entries) + 1
+    for name, (mode, payload) in additions.items():
+        append_file(out, ino, name, mode, payload)
+        ino += 1
+    out += ref[trailer:entries[-1]['end']]
+    out += b'\0' * (-len(out) % 512)
 
-    out = bytearray()
-    for e in entries:
-        if e["name"] == "modules.tar.gz":
-            hdr = bytearray(e["hdr"])
-            hdr[54:62] = b"%08x" % len(newmod)
-            out += hdr + e["namebytes"]
-            out += b"\0" * ((-len(out)) % 4)
-            out += newmod + b"\0" * ((-len(newmod)) % 4)
-        else:
-            out += ref[e["start"]:e["end"]]
-    out += tail
-
-    new_entries, new_tail = parse_cpio(bytes(out))
-    new_by_name = {e["name"]: e for e in new_entries}
-    if len(entries) != len(new_entries):
-        raise SystemExit("entry count changed")
-    for old, new in zip(entries, new_entries):
-        if old["name"] != new["name"]:
-            raise SystemExit(f"entry name changed: {old['name']} -> {new['name']}")
-        if old["name"] == "modules.tar.gz":
-            if new["data"] != newmod or int(new["hdr"][54:62], 16) != len(newmod):
-                raise SystemExit("modules.tar.gz replacement failed")
-        elif old["hdr"] != new["hdr"] or old["data"] != new["data"]:
-            raise SystemExit(f"entry bytes changed: {old['name']}")
-    if new_by_name["init"]["data"] != orig_init:
-        raise SystemExit("init changed")
+    new_entries, new_tail = parse_cpio(out)
+    new_by_name = {e['name']: e for e in new_entries}
+    if any(new_tail) or any(tail) or new_by_name.keys() != base.keys() | additions.keys():
+        raise SystemExit('unexpected archive contents')
+    for name, (mode, payload) in additions.items():
+        member = new_by_name[name]
+        if member['data'] != payload or member['mode'] != 0o100000 | mode:
+            raise SystemExit(f'incorrect payload or mode: {name}')
+        print(name, hashlib.sha256(payload).hexdigest())
     for dev, (maj, minr) in (("dev/console", (5, 1)), ("dev/null", (1, 3))):
         e = new_by_name.get(dev)
         if not e or (e["mode"] & 0o170000) != 0o020000 or e["rdev"] != (maj, minr):
             raise SystemExit(f"{dev} is not char {maj}:{minr}")
-    if new_tail != tail:
-        raise SystemExit("cpio trailer changed")
 
-    bio = io.BytesIO()
-    with gzip.GzipFile(fileobj=bio, mode="wb", compresslevel=9, mtime=0) as gz:
-        gz.write(bytes(out))
-    out_gz = bio.getvalue()
-    open(a.out, "wb").write(out_gz)
-    print("init", hashlib.sha256(orig_init).hexdigest())
-    print("modules", hashlib.sha256(newmod).hexdigest())
+    out_gz = gzip.compress(out, compresslevel=9, mtime=0)
+    Path(a.out).write_bytes(out_gz)
     print("entries", len(new_entries))
     print("cpio", len(out), "gz", len(out_gz))
     print("out", a.out, hashlib.sha256(out_gz).hexdigest())

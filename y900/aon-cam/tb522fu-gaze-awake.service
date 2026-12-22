@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep Y900 screen awake using original AON gaze
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/tb522fu-gaze-awake
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=graphical-session.target

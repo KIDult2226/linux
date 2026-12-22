@@ -1,0 +1,104 @@
+#!/bin/sh
+set -u
+export PATH=/bin:/sbin
+
+start_serial_shell() {
+    for i in $(seq 1 20); do
+        [ -e /dev/ttyGS0 ] && break
+        sleep 1
+    done
+    setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1' &
+}
+
+fail() {
+    echo "Y900: $*" >/dev/kmsg
+    echo "Y900: $*"
+    # Keep PID 1 alive. Interactive shells are children; if one exits,
+    # the kernel must not panic with "Attempted to kill init".
+    setsid sh -i </dev/console >/dev/console 2>&1 &
+    start_serial_shell
+    while :; do
+        sleep 3600
+    done
+}
+
+mount -t proc proc /proc || fail proc
+mount -t sysfs sysfs /sys || fail sysfs
+mount -t devtmpfs devtmpfs /dev || fail devtmpfs
+mkdir -p /dev/pts /run /newroot /sys/kernel/config
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /run
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+
+echo "Y900 Arch bring-up initramfs (identity checked)"
+
+# Bring up the local USB ACM serial before waiting for UFS. If UFS/root
+# verification fails later, the serial maintenance shell is still reachable.
+g=/sys/kernel/config/usb_gadget/y900
+mkdir -p "$g"
+echo 0x1d6b > "$g/idVendor"
+echo 0x0104 > "$g/idProduct"
+echo 0x0200 > "$g/bcdUSB"
+mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409"
+echo y900-arch > "$g/strings/0x409/serialnumber"
+echo Lenovo > "$g/strings/0x409/manufacturer"
+echo "Y900 Arch bring-up" > "$g/strings/0x409/product"
+echo "ACM serial" > "$g/configs/c.1/strings/0x409/configuration"
+mkdir -p "$g/functions/acm.usb0"
+ln -s "$g/functions/acm.usb0" "$g/configs/c.1/" 2>/dev/null
+
+controller=
+for i in $(seq 1 30); do
+    for u in /sys/class/udc/*; do
+        [ -e "$u" ] || continue
+        controller="${u##*/}"
+        break
+    done
+    [ -n "$controller" ] && break
+    sleep 1
+done
+[ -n "$controller" ] || fail "no UDC"
+echo "$controller" > "$g/UDC" || fail "UDC bind failed"
+[ "$(cat "$g/UDC" 2>/dev/null)" = "$controller" ] || fail "UDC bind readback failed"
+ip link set lo up 2>/dev/null
+
+tar -xzf /modules.tar.gz -C / || fail "extract modules"
+# Adreno SMMU is built in and depends on GPUCC clocks/power domains. GPUCC is
+# a loadable module, so load it here before deferred probe can time out.
+if modprobe -v gpucc_sm8750; then
+    echo "Y900: gpucc_sm8750 loaded in initramfs" > /dev/kmsg
+else
+    echo "Y900: gpucc_sm8750 early load failed" > /dev/kmsg
+fi
+modprobe -v phy_qcom_qmp_ufs || fail "modprobe phy_qcom_qmp_ufs failed"
+modprobe -v qcom_ice || fail "modprobe qcom_ice failed"
+modprobe -v ufs_qcom || fail "modprobe ufs_qcom failed"
+
+for i in $(seq 1 60); do
+    [ -b /dev/sda16 ] && break
+    mdev -s
+    sleep 1
+done
+[ -b /dev/sda16 ] || fail "no /dev/sda16"
+
+# Even a read-only ext4 mount can process orphans before journal recovery.
+# Keep the first filesystem access in userspace, with the volume unmounted.
+(
+    set -eu
+    . /check-root
+    check_device /dev/sda16 /sys/class/block/sda16
+    check_filesystem /dev/sda16
+) > /run/y900-root-check.log 2>&1
+rc=$?
+cat /run/y900-root-check.log
+[ "$rc" -eq 0 ] || fail "offline root check failed: $rc"
+echo 'Y900: offline root check passed before first mount' >/dev/kmsg
+
+mount -t ext4 -o rw /dev/sda16 /newroot || fail "mount rw failed"
+cmp /etc/y900-arch-root /newroot/etc/y900-arch-root || fail "root marker changed"
+tar -xzf /modules.tar.gz -C /newroot || fail "install modules into rootfs"
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /run /newroot/run
+exec switch_root -c /dev/console /newroot /sbin/init
