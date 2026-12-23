@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * TB522FU rear main VCM / autofocus lens.
+ *
+ * The stock OV13B10 rear-main module uses a Giantec GT9772B VCM on CCI0
+ * master 0 at 7-bit address 0x0c (decoded from txd_ov13b10_main.bin,
+ * actuatorDriver "gt9772b_txd": 8-bit address 0x18).  Its actuator supply
+ * is the PM8550 L16B 2.8 V VAF rail of the OV13B10 module.
+ *
+ * This fragment depends on two labels added by the rear-main OV13B10
+ * restoration (branch y900/rear-main-restore, commit 1b655e1e4):
+ *   - ov13b10:          &cci0_i2c0/camera-sensor@36
+ *   - vreg_l16b_camera: &apps_rsc/regulators-b/ldo16 (2.8 V VAF rail)
+ *
+ * Include it after sm8750-lenovo-y900-camera.dtsi in
+ * sm8750-lenovo-y900-acm.dts, or merge the two nodes below into that file.
+ * The explicit phandle 0x40a keeps the symbol-less VI/audio overlay phandles
+ * stable next to the 0x400..0x409 range used by the camera dtsi.
+ */
+
+&cci0_i2c0 {
+	gt9772b: camera-lens@c {
+		phandle = <0x40a>;
+		compatible = "giantec,gt9772b";
+		reg = <0x0c>;
+		vaf-supply = <&vreg_l16b_camera>;
+	};
+};
+
+&ov13b10 {
+	lens-focus = <&gt9772b>;
+};
