@@ -1218,6 +1218,7 @@
 };
 
 #include "sm8750-lenovo-y900-camera.dtsi"
+#include "sm8750-lenovo-y900-camera-af.dtsi"
 
 /* Diagnostic only: retain CPU/cluster idle, omit the system SS3 request. */
 &system_pd {
