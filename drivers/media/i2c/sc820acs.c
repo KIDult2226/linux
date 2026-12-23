@@ -42,7 +42,7 @@
 #define SC820ACS_REG_EXP_M		CCI_REG8(0x3e01)
 #define SC820ACS_REG_EXP_L		CCI_REG8(0x3e02)
 #define SC820ACS_REG_GAIN_H		CCI_REG8(0x3e08)
-#define SC820ACS_REG_GAIN_L		CCI_REG8(0x3e09)
+#define SC820ACS_REG_GAIN_L		CCI_REG8(0x3e07)
 #define SC820ACS_REG_VTS_H		CCI_REG8(0x320e)
 #define SC820ACS_REG_VTS_L		CCI_REG8(0x320f)
 
@@ -226,14 +226,22 @@ static int sc820acs_write_exposure(struct sc820acs *s, u32 exp_lines)
 }
 
 /*
- * Analogue gain in the SmartSens SC family native encoding.  The V4L2 control
- * is Q4 (16 = 1.0x, 256 = 16.0x); 0x3e08 carries the coarse code and 0x3e09
- * the fine code.  The tier table is taken from the GPL sc430cs driver; the
- * exact SC820ACS codes still need bench validation.
+ * Analogue gain in the SmartSens SC820ACS native encoding.  The V4L2 control
+ * stays Q4 (16 = 1.0x, 256 = 16.0x); internally the vendor FillExposureSettings
+ * path converts to a coarse tier + fractional fine byte:
+ *   q10 = q4 * 64
+ *   q10 < 2048  -> coarse 0x00, base 1024
+ *   q10 < 4096  -> coarse 0x08, base 2048
+ *   q10 < 8192  -> coarse 0x09, base 4096
+ *   q10 < 16384 -> coarse 0x0b, base 8192
+ *   otherwise   -> coarse 0x0f, base 16384
+ *   fine = (q10 << 7) / base
+ * Coarse goes to 0x3e08 and fine to 0x3e07 (the earlier 0x3e09 /
+ * SC430CS table wrote invalid values and corrupted raw frames above 1x).
  */
 static int sc820acs_write_gain(struct sc820acs *s, u32 q4)
 {
-	u32 scaled, coarse, fine;
+	u32 q10, base, coarse, fine;
 	int ret;
 
 	if (q4 < SC820ACS_GAIN_Q4_MIN)
@@ -241,23 +249,24 @@ static int sc820acs_write_gain(struct sc820acs *s, u32 q4)
 	if (q4 > SC820ACS_GAIN_Q4_MAX)
 		q4 = SC820ACS_GAIN_Q4_MAX;
 
-	scaled = q4 * 64;	/* 1024 == 1.0x in the SC430CS encoding */
-	if (scaled < 1504) {
-		coarse = 0x03;
-		fine = scaled / 16;
-	} else if (scaled <= 3008) {
-		coarse = 0x23;
-		fine = (100 * scaled) / (147 * 16);
-	} else if (scaled <= 6017) {
-		coarse = 0x27;
-		fine = (100 * scaled) / (147 * 2 * 16);
-	} else if (scaled <= 12034) {
-		coarse = 0x2f;
-		fine = (100 * scaled) / (147 * 4 * 16);
+	q10 = q4 * 64;
+	if (q10 < 2048) {
+		coarse = 0x00;
+		base = 1024;
+	} else if (q10 < 4096) {
+		coarse = 0x08;
+		base = 2048;
+	} else if (q10 < 8192) {
+		coarse = 0x09;
+		base = 4096;
+	} else if (q10 < 16384) {
+		coarse = 0x0b;
+		base = 8192;
 	} else {
-		coarse = 0x3f;
-		fine = (100 * scaled) / (147 * 8 * 16);
+		coarse = 0x0f;
+		base = 16384;
 	}
+	fine = (q10 << 7) / base;
 	if (fine > 0xff)
 		fine = 0xff;
 
