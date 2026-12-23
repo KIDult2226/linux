@@ -1021,6 +1021,15 @@ config VIDEO_DW9807_VCM
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
 
+config VIDEO_GT9772B
+	tristate "Giantec GT9772B lens voice coil support"
+	select V4L2_CCI_I2C
+	help
+	  This is a driver for the Giantec GT9772B camera lens voice coil.
+	  GT9772B is a 10 bit DAC with 120 mA output current sink
+	  capability, designed for linear control of voice coil motors
+	  controlled via I2C serial interface.
+
 endif
 
 menu "Flash devices"
