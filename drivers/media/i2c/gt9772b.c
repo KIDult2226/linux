@@ -10,8 +10,9 @@
  *   - actuatorType VCM, dataBitWidth 10
  *   - DAC write: 1-byte register address, 2-byte big-endian data at reg 0x03
  *   - init: 0x0b=0x50 (delay 1000 us), 0x02=0x02, 0x06=0x00, 0x07=0x08
- *   - power: VAF enable, then 10 ms delay before the first I2C access;
- *     VAF disable with a 1 ms delay on power down
+ *   - power: module DOVDD (1.8 V shared with the sensor) first, then
+ *     VAF enable with a 10 ms delay before the first I2C access; VAF
+ *     disable with a 1 ms delay on power down, then DOVDD
  *   - initial DAC code 180; tuning region 0 (infinity) .. 400 (macro);
  *     damping delay 1000 us
  *
@@ -42,6 +43,8 @@
 
 /* Minimum VDD off dwell from the GT9772B datasheet (AN972, table 2). */
 #define GT9772B_POWER_DOWN_DWELL_US	100000
+/* Module DOVDD (1.8 V) must precede VAF; stock VIO delay is 1 ms. */
+#define GT9772B_DOVDD_UP_DELAY_US	1000
 /* Factory actuator powerUpSequence: VAF=1, 10 ms delay. */
 #define GT9772B_POWER_UP_DELAY_US	10000
 /* Factory actuator powerDownSequence: VAF=0, 1 ms delay. */
@@ -80,6 +83,7 @@ struct gt9772b {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *focus;
 	struct regmap *regmap;
+	struct regulator *dovdd;
 	struct regulator *vaf;
 
 	ktime_t power_off_time;
@@ -187,15 +191,24 @@ static int gt9772b_power_on(struct gt9772b *gt)
 			fsleep(GT9772B_POWER_DOWN_DWELL_US - elapsed_us);
 	}
 
-	ret = regulator_enable(gt->vaf);
+	ret = regulator_enable(gt->dovdd);
 	if (ret)
 		return ret;
+	fsleep(GT9772B_DOVDD_UP_DELAY_US);
+
+	ret = regulator_enable(gt->vaf);
+	if (ret)
+		goto err_dovdd;
 
 	/* Factory actuator powerUpSequence: VAF=1, delay 10 ms. */
 	fsleep(GT9772B_POWER_UP_DELAY_US);
 	gt->powered_off = false;
 
 	return 0;
+
+err_dovdd:
+	regulator_disable(gt->dovdd);
+	return ret;
 }
 
 static int gt9772b_power_off(struct gt9772b *gt)
@@ -208,6 +221,11 @@ static int gt9772b_power_off(struct gt9772b *gt)
 
 	/* Factory actuator powerDownSequence: VAF=0, delay 1 ms. */
 	fsleep(GT9772B_POWER_DOWN_DELAY_US);
+
+	ret = regulator_disable(gt->dovdd);
+	if (ret)
+		return ret;
+
 	gt->power_off_time = ktime_get();
 	gt->powered_off = true;
 
@@ -222,7 +240,7 @@ static int gt9772b_runtime_resume(struct device *dev)
 
 	ret = gt9772b_power_on(gt);
 	if (ret) {
-		dev_err(dev, "failed to enable VAF supply: %d\n", ret);
+		dev_err(dev, "failed to enable supplies: %d\n", ret);
 		return ret;
 	}
 
@@ -253,7 +271,7 @@ static int gt9772b_runtime_suspend(struct device *dev)
 
 	ret = gt9772b_power_off(gt);
 	if (ret)
-		dev_err(dev, "failed to disable VAF supply: %d\n", ret);
+		dev_err(dev, "failed to disable supplies: %d\n", ret);
 
 	return 0;
 }
@@ -325,6 +343,11 @@ static int gt9772b_probe(struct i2c_client *client)
 	if (IS_ERR(gt->regmap))
 		return dev_err_probe(dev, PTR_ERR(gt->regmap),
 				     "failed to init CCI regmap\n");
+
+	gt->dovdd = devm_regulator_get(dev, "dovdd");
+	if (IS_ERR(gt->dovdd))
+		return dev_err_probe(dev, PTR_ERR(gt->dovdd),
+				     "failed to get DOVDD supply\n");
 
 	gt->vaf = devm_regulator_get(dev, "vaf");
 	if (IS_ERR(gt->vaf))

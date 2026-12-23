@@ -11,6 +11,7 @@
  * restoration (branch y900/rear-main-restore, commit 1b655e1e4):
  *   - ov13b10:          &cci0_i2c0/camera-sensor@36
  *   - vreg_l16b_camera: &apps_rsc/regulators-b/ldo16 (2.8 V VAF rail)
+ *   - vreg_l10b_camera: &apps_rsc/regulators-b/ldo10 (1.8 V module DOVDD/VIO)
  *
  * Include it after sm8750-lenovo-y900-camera.dtsi in
  * sm8750-lenovo-y900-acm.dts, or merge the two nodes below into that file.
@@ -23,6 +24,8 @@
 		phandle = <0x40a>;
 		compatible = "giantec,gt9772b";
 		reg = <0x0c>;
+		/* VCM I/O is powered by the module's shared 1.8 V DOVDD rail. */
+		dovdd-supply = <&vreg_l10b_camera>;
 		vaf-supply = <&vreg_l16b_camera>;
 	};
 };
