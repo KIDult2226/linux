@@ -1,5 +1,5 @@
 [Unit]
-Description=Bring up TB522FU cameras (OV02B10 rear + SC820ACS front) on loom10
+Description=Bring up TB522FU cameras (OV13B10 rear main + OV02B10 rear sub + SC820ACS front) on loom10
 ConditionPathExists=/etc/y900-arch-root
 ConditionKernelVersion=7.4.0-rc7-tb522fu-loom10
 Before=shutdown.target tb522fu-iris-loom10.service graphical.target
@@ -12,9 +12,9 @@ ExecCondition=/usr/bin/grep -Fxq lenovo-tb522fu /etc/tb522fu/board
 ExecCondition=/usr/bin/grep -Fxq On /sys/class/drm/card1-DSI-1/dpms
 ExecCondition=/usr/bin/grep -Fxq enabled /sys/class/drm/card1-DSI-1/enabled
 Environment=CAMSS=/dev/media/by-path/platform-ad27000.isp-media-controller
-ExecStart=/usr/bin/modprobe -a camcc_sm8750 cambistmclkcc_sm8750 i2c_qcom_cci phy_qcom_mipi_csi2 v4l2-cci sc820acs ov02b10 qcom_camss
+ExecStart=/usr/bin/modprobe -a camcc_sm8750 cambistmclkcc_sm8750 i2c_qcom_cci phy_qcom_mipi_csi2 v4l2-cci sc820acs ov02b10 tb522fu_rear_capture qcom_camss
 ExecStart=/usr/bin/udevadm wait --timeout=8 ${CAMSS}
-ExecStart=/usr/bin/bash -o pipefail -c 'media-ctl -d "$$CAMSS" -p | grep -E "^- entity [0-9]+: (ov02b10|sc820acs) "'
+ExecStart=/usr/bin/bash -o pipefail -c 'map=$$(media-ctl -d "$$CAMSS" -p); for e in ov02b10 ov13b10 sc820acs; do grep -Eq "^- entity [0-9]+: $$e " <<<"$$map" || { echo "missing camera entity: $$e" >&2; exit 1; }; done'
 
 [Install]
 WantedBy=graphical.target

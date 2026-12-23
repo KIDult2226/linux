@@ -3,8 +3,41 @@
 
 #include <dt-bindings/media/video-interfaces.h>
 
+/*
+ * The base FDT has no __symbols__, so overlays (VI) use numeric phandles.
+ * Keep existing phandles stable and use the unused 0x400+ range for new
+ * camera nodes.
+ */
+&cambistmclkcc { phandle = <0xcf>; };
+&vreg_bob1 { phandle = <0x152>; };
+&vreg_l3i { phandle = <0xc5>; };
+&vreg_l3g { phandle = <0xa6>; };
+&vreg_l11b { phandle = <0x408>; };
+
 &apps_rsc {
 	regulators-b {
+		/* Stock L8B/L16B: rear-main AVDD (stock range 1.8-3.0 V)
+		 * and VAF 2.8 V; the driver restores the stock 1.8 V L8B
+		 * setting after power-down.
+		 */
+		vdd-l8-l9-supply = <&vreg_bob1>;
+
+		vreg_l8b_camera: ldo8 {
+			phandle = <0x400>;
+			regulator-name = "vreg_l8b_camera";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l16b_camera: ldo16 {
+			phandle = <0x401>;
+			regulator-name = "vreg_l16b_camera";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		/* RPMh retains ownership of the undocumented L7 input dependency. */
 		vreg_l7b_camera: ldo7 {
 			regulator-name = "vreg_l7b_camera";
@@ -14,6 +47,7 @@
 		};
 
 		vreg_l10b_camera: ldo10 {
+			phandle = <0xd9>;
 			regulator-name = "vreg_l10b_camera";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
@@ -24,6 +58,16 @@
 
 &camss {
 	status = "okay";
+};
+
+&camss_csiphy2_in_port {
+	camss_csiphy2_in: endpoint {
+		phandle = <0x402>;
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&csiphy2_out>;
+	};
 };
 
 &camss_csiphy5_in_port {
@@ -96,6 +140,8 @@
 };
 
 &tlmm {
+	phandle = <0x33>;
+
 	camera_cci1_default: camera-cci1-default-state {
 		sda-pins {
 			pins = "gpio117";
@@ -238,6 +284,63 @@
 /* Keep master 0 initialized even though no sensor sits on it; see header. */
 &cci0_i2c0 {
 	status = "okay";
+
+	ov13b10: camera-sensor@36 {
+		phandle = <0x409>;
+		compatible = "ovti,ov13b10";
+		reg = <0x36>;	/* stock slot 0, TXD variant id 0x0d42 */
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK2_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+		reset-gpios = <&tlmm 3 GPIO_ACTIVE_LOW>;
+		dovdd-supply = <&vreg_l10b_camera>;
+		avdd-supply = <&vreg_l8b_camera>;
+		dvdd-supply = <&vreg_l11b>;
+		/* Keep VAF here for the separate AF/VCM lens driver. */
+		vaf-supply = <&vreg_l16b_camera>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&camera_rear_main_default>;
+		pinctrl-1 = <&camera_rear_main_sleep>;
+
+		orientation = <1>; /* V4L2_FWNODE_ORIENTATION_BACK */
+		rotation = <90>;
+
+		port {
+			ov13b10_out: endpoint {
+				phandle = <0x403>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <560000000>;
+				remote-endpoint = <&csiphy2_in>;
+			};
+		};
+	};
+};
+
+&csiphy2 {
+	vdda-0p9-supply = <&vreg_l3i>;
+	vdda-1p2-supply = <&vreg_l3g>;
+	status = "okay";
+};
+
+&csiphy2_in_port {
+	csiphy2_in: endpoint {
+		phandle = <0x404>;
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&ov13b10_out>;
+	};
+};
+
+&csiphy2_out_port {
+	csiphy2_out: endpoint {
+		phandle = <0x405>;
+		remote-endpoint = <&camss_csiphy2_in>;
+	};
 };
 
 &cci0_i2c1 {
@@ -309,6 +412,20 @@
 			drive-strength = <2>;
 			bias-pull-up;
 		};
+
+		rear-main-sda-pins {
+			pins = "gpio113";
+			function = "cci_i2c_sda";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rear-main-scl-pins {
+			pins = "gpio114";
+			function = "cci_i2c_scl";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
 	};
 
 	camera_cci0_sleep: camera-cci0-sleep-state {
@@ -324,6 +441,55 @@
 			function = "cci_i2c_scl";
 			drive-strength = <2>;
 			bias-disable;
+		};
+
+		rear-main-sda-pins {
+			pins = "gpio113";
+			function = "cci_i2c_sda";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rear-main-scl-pins {
+			pins = "gpio114";
+			function = "cci_i2c_scl";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	camera_rear_main_default: camera-rear-main-default-state {
+		phandle = <0x406>;
+		mclk-pins {
+			pins = "gpio91";
+			function = "cam_aon_mclk2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio3";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	camera_rear_main_sleep: camera-rear-main-sleep-state {
+		phandle = <0x407>;
+		mclk-pins {
+			pins = "gpio91";
+			function = "cam_aon_mclk2";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		reset-pins {
+			pins = "gpio3";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+			output-low;
 		};
 	};
 

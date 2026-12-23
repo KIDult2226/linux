@@ -48,6 +48,12 @@ make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/gaze" mod
 install -Dm644 y900/gaze/tb522fu_gaze.ko "$lib/extra/tb522fu_gaze.ko"
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/aon-cam" modules
 install -Dm644 y900/aon-cam/tb522fu_aon_cam.ko "$lib/extra/tb522fu_aon_cam.ko"
+# Rear main OV13B10 sensor. Its DT graph is static in the board DTB, so the
+# module only needs to bind before qcom_camss is asked to build the media graph.
+# Keep CONFIG_VIDEO_OV13B10 disabled: the in-tree driver is ACPI-only and uses
+# the same i2c driver name, while this board needs the TXD module below.
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/camera/rear-main" modules
+install -Dm644 y900/camera/rear-main/tb522fu_rear_capture.ko "$lib/extra/tb522fu_rear_capture.ko"
 
 # Optional TB522FU stock audio modules. Proprietary SP bank/RE blobs are
 # private inputs and are not stored in this public tree. In-tree aw88461 and
@@ -93,6 +99,7 @@ llvm-objcopy --dump-section .note.gnu.build-id="$OUT/tb522fu-iris-enable.note" y
 cp y900/gaze/tb522fu_gaze.ko "$OUT/"
 cp y900/aon-cam/tb522fu_aon_cam.ko y900/aon-cam/tb522fu-aon-cam.service \
 	y900/aon-cam/tb522fu-gaze-awake y900/aon-cam/70-tb522fu-aon-cam.rules "$OUT/"
+cp y900/camera/rear-main/tb522fu_rear_capture.ko "$OUT/"
 cp y900/npu/cdsp-session.sh y900/npu/fw.sha256 y900/npu/activate \
 	y900/npu/activate.template y900/npu/install-npu-bundle.sh "$OUT/"
 cp y900/iris/activate.sh "$OUT/activate-iris.sh"
@@ -104,6 +111,7 @@ cp y900/pm3/y900-pm3-read-pon y900/pm3/y900-pm3-pon.service "$OUT/"
 	tb522fu-cdsp-enable.ko tb522fu-cdsp-enable.note \
 	tb522fu-iris-enable.ko tb522fu-iris-enable.note tb522fu_gaze.ko \
 	tb522fu_aon_cam.ko tb522fu-aon-cam.service tb522fu-gaze-awake \
+	tb522fu_rear_capture.ko \
 	70-tb522fu-aon-cam.rules \
 	cdsp-session.sh fw.sha256 activate activate.template install-npu-bundle.sh \
 	activate-iris.sh tb522fu-iris-loom10.service tb522fu-camera-loom10.service \

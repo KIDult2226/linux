@@ -1,0 +1,2 @@
+obj-m := tb522fu_rear_capture.o
+ccflags-y := -I$(src)
