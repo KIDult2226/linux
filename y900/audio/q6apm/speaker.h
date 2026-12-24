@@ -7,10 +7,6 @@
 #define SP_COLD_MS 36
 /* Keep the observed ~120 ms steady cadence including timer quantization. */
 #define SP_POLL_MS 116
-#define SP_STEP_MS 72
-#define SP_STEP 8U
-#define SP_BASE 767U
-#define SP_FULL 1023U
 #define SP_DEADLINE_MS 320
 
 /* Check both sides of each I2C operation, including the last readback.
@@ -54,58 +50,6 @@ static inline int sp_progress(unsigned int settled, unsigned int pending, bool a
 	if (settled & pending)
 		return -EPIPE;
 	return advanced && (settled | pending) != SP_ALL;
-}
-
-/* All times have the same unsigned clock as the watchdog. The only
- * actuator is the codec group. Its lock serializes votes with cutouts. */
-struct sp_recovery {
-	unsigned long parked, previous, last_step, min_step;
-	unsigned int timeouts, recoveries, votes, steps;
-	bool active;
-};
-
-static inline void sp_timeout(struct sp_recovery *r, unsigned long now, bool eligible)
-{
-	r->timeouts++;
-	r->active = eligible && r->timeouts == 1;
-	r->parked = r->previous = now;
-	r->votes = 0;
-}
-
-/* Called only for a complete GET with advancing PCM and six checked amps.
- * A reply spanning the drop cannot qualify. Require three new frames
- * within two lease periods at base, never join votes across another gap. */
-enum sp_action { SP_HOLD, SP_RAISE, SP_LOCK };
-static inline enum sp_action sp_vote(struct sp_recovery *r, unsigned long sample,
-				   unsigned long now, unsigned long budget,
-				   unsigned long spacing)
-{
-	if (!r->active || now - sample >= budget ||
-	    now - r->parked >= (r->steps ? 24 : 2) * budget)
-		return SP_LOCK;
-	if (now - sample >= now - r->previous)
-		return SP_HOLD;
-	if (r->votes && now - r->previous >= budget)
-		return SP_LOCK;
-	r->previous = sample;
-	if (r->votes < 3)
-		r->votes++;
-	if (r->votes < 3 || (r->steps && now - r->last_step < spacing))
-		return SP_HOLD;
-	return SP_RAISE;
-}
-
-/* Publish a step only after all six writes AND readbacks completed. */
-static inline void sp_applied(struct sp_recovery *r, unsigned long now)
-{
-	if (r->steps && (!r->min_step || now - r->last_step < r->min_step))
-		r->min_step = now - r->last_step;
-	r->last_step = now;
-	r->steps++;
-	if (SP_BASE + SP_STEP * r->steps == SP_FULL) {
-		r->active = false;
-		r->recoveries++;
-	}
 }
 
 enum sp_event { SP_OPEN, SP_READY, SP_PROGRESS, SP_GOOD, SP_LOST, SP_CLOSE, SP_STILL };

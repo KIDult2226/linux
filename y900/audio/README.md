@@ -10,10 +10,10 @@ until guarded hardware verification passes.
 
 ## In-tree patches
 
-- `sound/soc/codecs/aw88461.c` + `aw_monitor_core.h`: portable GPL ACF
-  `MONITOR` parser (ipeak/gain derating) and shared TDM slot configuration
-  for playback + VI capture. VMAX remains a recorded sink in this kernel
-  driver; user-space PAL VMAX/setParam is not implemented.
+- `sound/soc/codecs/aw88461.c`: fixed 1023 playback (raw 0xc016 / att 22)
+  with shared TDM slot configuration for playback + VI capture. The old
+  767 fallback, ACF monitor derating, and six-amp speaker protection state
+  machine were removed; stop/fault still hard-mute hardware.
 - `sound/soc/qcom/sc8280xp.c`: allow the `SECONDARY_TDM_TX_0` backend to
   negotiate the same 8-channel/32-bit format as `SECONDARY_TDM_RX_0`.
 
@@ -60,7 +60,7 @@ still builds the in-tree aw88461/sc8280xp patches and `tb522fu_vi.ko`.
 After the guarded board window:
 1. Run `deploy/scripts/board-verify.sh` and `board-acceptance.sh` on the
    deployed package (guarded first, then stock).
-2. Verify six-channel SP feedback, monitor derating, no faults, and StockDAX
-   A/B; keep rollback backup.
+2. Verify aplay 1023/raw 0xc016 at all six amps, no faults, and StockDAX
+   playback on internal speakers; keep rollback backup.
 3. Rebase this branch onto then-current `y900/loom10`, run CI, then merge to
    `y900/loom10`. Do not merge before hardware evidence is recorded.
