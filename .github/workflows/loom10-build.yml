@@ -175,7 +175,7 @@ jobs:
           python3 - <<'PY'
           import os
           from pathlib import Path
-          cl = os.environ.get('CHANGELOG', '').strip()
+          cl = os.environ.get('CHANGELOG', '').strip().replace('\\r\\n', '\n').replace('\\n', '\n')
           tag = os.environ['TAG']
           lines = [f'# Y900 loom10 kernel ({tag})', '']
           if cl:
