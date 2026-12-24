@@ -1,62 +1,166 @@
 name: Y900 loom10 kernel
 
+# Release-only workflow: accumulate commits on y900/loom10, then run this Action
+# on GitHub-hosted runners (ubuntu-latest). Never build on the Y900 tablet.
 on:
-  push:
-    branches:
-      - y900/loom10
   workflow_dispatch:
     inputs:
       root_id:
-        description: "Optional hash line (64 hex) for a custom rootfs; see y900-porting flash/arch/make-root-id.sh"
+        description: "Optional hash line (64 hex) for a custom rootfs; empty = portable root-id"
         required: false
+        default: ""
         type: string
+      release_tag:
+        description: "Release tag to publish (e.g. y900-loom10-YYYYMMDD-universal). Empty = build artifact only."
+        required: false
+        default: ""
+        type: string
+      changelog:
+        description: "Changelog / release notes body to include in the release"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: loom10-release-build
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: Download source
+      - name: Guard GitHub-hosted runner
+        shell: bash
         run: |
-          set -e
-          if ! curl -LfsS --retry 2 \
-            "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
-            -o /tmp/source.tar.gz; then
+          set -euo pipefail
+          if [ "${{ runner.environment }}" != "github-hosted" ]; then
+            echo "refusing to run on non-GitHub-hosted runner" >&2
+            exit 1
+          fi
+
+      - name: Download kernel source
+        run: |
+          set -euo pipefail
+          if ! curl -LfsS --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" -o /tmp/source.tar.gz; then
             rm -f /tmp/source.tar.gz
-            git clone --depth 1 --branch y900/loom10 \
-              "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/loom10-src
-            (cd /tmp/loom10-src && tar --exclude=.git -cf - .) | tar -xf -
+            git clone --depth 1 --branch y900/loom10 "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/loom10-src
+            mkdir -p /tmp/loom10-src-root
+            (cd /tmp/loom10-src && tar --exclude=.git -cf - .) | tar -xf - -C /tmp/loom10-src-root
+            cp -a /tmp/loom10-src-root/. .
           else
             tar -xzf /tmp/source.tar.gz --strip-components=1
           fi
           test -x y900/build-kernel.sh
+
+      - name: Checkout y900-porting release helpers
+        uses: actions/checkout@v4
+        with:
+          repository: KIDult2226/y900-porting
+          ref: main
+          path: _porting
+
+      - name: Checkout droidloom memory-pressure helper
+        uses: actions/checkout@v4
+        with:
+          repository: KIDult2226/droidloom
+          ref: main
+          path: _droidloom
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-src
 
-      - name: Install build dependencies
+      - name: Install build and bootimg dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             clang lld llvm bc bison flex libssl-dev libelf-dev \
-            cpio gzip xz-utils kmod python3 libclang-dev
+            cpio gzip xz-utils kmod python3 libclang-dev \
+            mkbootimg device-tree-compiler
           export PATH="$HOME/.cargo/bin:$PATH"
           rustc --version
           cargo install --locked bindgen-cli
           bindgen --version
+          # Pinned official AOSP avbtool.py (provides avbtool on Ubuntu without android-avb meta).
+          sudo mkdir -p /opt/avbtool
+          curl -fsSL --retry 3 \
+            'https://android.googlesource.com/platform/external/avb/+/refs/tags/android-14.0.0_r75/avbtool.py?format=TEXT' \
+            | base64 -d | sudo tee /opt/avbtool/avbtool.py >/dev/null
+          echo "6f5ba8590b01dfd03430ecc02f3e583de18c2a2469be5746992c8ed417aebe1d  /opt/avbtool/avbtool.py" | sha256sum -c -
+          printf '#!/usr/bin/env bash\nexec python3 /opt/avbtool/avbtool.py "$@"\n' | sudo tee /usr/local/bin/avbtool >/dev/null
+          sudo chmod 0755 /usr/local/bin/avbtool /opt/avbtool/avbtool.py
+          avbtool --help >/dev/null
+          mkbootimg --help >/dev/null || true
+          unpack_bootimg --help >/dev/null || true
 
-      - name: Build kernel
+      - name: Build kernel, modules and companions
         env:
-          Y900_ROOT_ID_INPUT: ${{ github.event.inputs.root_id }}
+          Y900_ROOT_ID_INPUT: ${{ inputs.root_id }}
         run: |
+          set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           if [ -n "${Y900_ROOT_ID_INPUT:-}" ]; then
             printf '%s  -\n' "$Y900_ROOT_ID_INPUT" > /tmp/y900-root-id
             export Y900_ROOT_ID_FILE=/tmp/y900-root-id
           fi
           bash y900/build-kernel.sh
+
+      - name: Build portable boot_b and safe userspace archive
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          TAG="${RELEASE_TAG:-loom10-ci-${GITHUB_SHA:0:12}}"
+          # Use the newest existing release boot_b as the stock AVB + empty ramdisk template
+          # (make-bootimg.sh replaces only the kernel payload and asserts round-trip AVB equality).
+          mkdir -p /tmp/base-boot
+          gh api -X GET 'repos/${{ github.repository }}/releases?per_page=50' --paginate > /tmp/releases.json
+          python3 - <<'PY'
+          import json, subprocess
+          data = json.load(open('/tmp/releases.json'))
+          rels = data if isinstance(data, list) and data and isinstance(data[0], list) else [data]
+          # --paginate returns array of arrays for REST list endpoints via gh api; flatten safely
+          flat = []
+          for item in data:
+              if isinstance(item, list):
+                  flat.extend(item)
+              else:
+                  flat.append(item)
+          for rel in flat:
+              if rel.get('draft'):
+                  continue
+              boots = [a['name'] for a in rel.get('assets', []) if a['name'].startswith('boot_b-') and a['name'].endswith('.img')]
+              if boots:
+                  boots.sort()
+                  tag = rel['tag_name']
+                  subprocess.run(['gh', 'release', 'download', tag, '-R', 'KIDult2226/linux', '-p', boots[0], '-D', '/tmp/base-boot', '--clobber'], check=True)
+                  print(f'base boot_b from {tag}/{boots[0]}')
+                  break
+          else:
+              raise SystemExit('no previous release with boot_b-*.img found for AVB template')
+          PY
+          base_img=$(find /tmp/base-boot -maxdepth 1 -name 'boot_b-*.img' | head -n 1)
+          test -f "$base_img"
+          bash _porting/flash/arch/make-bootimg.sh "$base_img" artifacts/Image "artifacts/boot_b-$TAG.img"
+
+          DROIDLOOM_MEMORY_PRESSURE="$GITHUB_WORKSPACE/_droidloom/contrib/y900/memory-pressure/droidloom-memory-pressure" \
+            bash _porting/flash/arch/board/make-userspace-release.sh "artifacts/y900-userspace-$TAG.tar.gz"
+
+          cp _porting/flash/arch/board/self-update.sh artifacts/self-update.sh
+          chmod 0755 artifacts/self-update.sh
+          (
+            cd artifacts
+            sha256sum "boot_b-$TAG.img" "y900-userspace-$TAG.tar.gz" self-update.sh >> SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
 
       - name: Upload kernel artifacts
         uses: actions/upload-artifact@v4
@@ -65,3 +169,40 @@ jobs:
           path: artifacts/*
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub release
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          cl = os.environ.get('CHANGELOG', '').strip()
+          tag = os.environ['TAG']
+          lines = [f'# Y900 loom10 kernel ({tag})', '']
+          if cl:
+              lines += ['## Changelog', '', cl, '']
+          lines += [
+              '## Assets', '',
+              '- `boot_b-*.img`: portable root-id boot_b (unlocked bootloader)',
+              '- `y900-userspace-*.tar.gz`: regular files only, root:root (safe for root extraction with `--no-same-owner --no-overwrite-dir`)',
+              '- `Image`, `modules.tar.gz`, `sm8750-lenovo-y900-acm.dtb`, NPU/IRIS/AON/PM3 companions, `SHA256SUMS`',
+              '- `self-update.sh`: board self-update script',
+              '', 'Built by GitHub-hosted Actions (`ubuntu-latest`). Y900 never compiles.',
+          ]
+          Path('release-notes.md').write_text('\n'.join(lines))
+          PY
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,assets --jq '{tag:.tagName,assetCount:(.assets|length)}'
