@@ -225,8 +225,11 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
 
 	reinit_completion(&ab->restart_completed);
 	ret = ath12k_hif_power_up(ab);
-	if (ret)
+	if (ret) {
 		ath12k_warn(ab, "failed to power up hif during resume: %d\n", ret);
+		/* No restart worker will signal completion after a failed power-up. */
+		complete(&ab->restart_completed);
+	}
 
 	return ret;
 }
@@ -1699,6 +1702,8 @@ static void ath12k_core_restart(struct work_struct *work)
 	ret = ath12k_core_reconfigure_on_crash(ab);
 	if (ret) {
 		ath12k_err(ab, "failed to reconfigure driver on crash recovery\n");
+		/* ath12k_core_resume() must not wait the full 20s timeout. */
+		complete(&ab->restart_completed);
 		return;
 	}
 

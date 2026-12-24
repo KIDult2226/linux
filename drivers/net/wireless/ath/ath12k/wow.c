@@ -6,6 +6,7 @@
 
 #include <linux/delay.h>
 #include <linux/inetdevice.h>
+#include <linux/module.h>
 #include <net/addrconf.h>
 #include <net/if_inet6.h>
 #include <net/ipv6.h>
@@ -18,6 +19,18 @@
 #include "debug.h"
 #include "wmi.h"
 #include "wow.h"
+
+/*
+ * Some WCN7850/PEACH firmware revisions crash during long s2idle sleeps when
+ * WoWLAN is armed, leaving MHI in SYS ERROR/RAMDUMP on resume.  Allow the
+ * WoWLAN capability to be disabled per platform via modprobe.d so the
+ * non-WoWLAN suspend path (interface teardown + firmware restart on resume)
+ * is used instead.
+ */
+static bool ath12k_wowlan_enable = true;
+module_param_named(wowlan_enable, ath12k_wowlan_enable, bool, 0644);
+MODULE_PARM_DESC(ath12k_wowlan_enable,
+		 "Enable WoWLAN support (default: true; set 0 to force normal suspend/resume)");
 
 static const struct wiphy_wowlan_support ath12k_wowlan_support = {
 	.flags = WIPHY_WOWLAN_DISCONNECT |
@@ -867,6 +880,13 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
+	if (!ath12k_wowlan_enable) {
+		ath12k_dbg(ar->ab, ATH12K_DBG_BOOT,
+			   "refusing WoWLAN suspend (wowlan_enable=0), using normal suspend\n");
+		/* cfg80211 falls back to the non-WoWLAN suspend path. */
+		return 1;
+	}
+
 	ret =  ath12k_wow_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",
@@ -1023,6 +1043,12 @@ EXPORT_SYMBOL(ath12k_wow_op_resume);
 
 int ath12k_wow_init(struct ath12k *ar)
 {
+	if (!ath12k_wowlan_enable) {
+		ath12k_dbg(ar->ab, ATH12K_DBG_BOOT,
+			   "WoWLAN disabled by wowlan_enable=0\n");
+		return 0;
+	}
+
 	if (!test_bit(WMI_TLV_SERVICE_WOW, ar->wmi->wmi_ab->svc_map))
 		return 0;
 
