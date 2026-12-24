@@ -122,19 +122,11 @@ jobs:
           # Use the newest existing release boot_b as the stock AVB + empty ramdisk template
           # (make-bootimg.sh replaces only the kernel payload and asserts round-trip AVB equality).
           mkdir -p /tmp/base-boot
-          gh api -X GET 'repos/${{ github.repository }}/releases?per_page=50' --paginate > /tmp/releases.json
+          gh api -X GET 'repos/${{ github.repository }}/releases?per_page=100' > /tmp/releases.json
           python3 - <<'PY'
           import json, subprocess
           data = json.load(open('/tmp/releases.json'))
-          rels = data if isinstance(data, list) and data and isinstance(data[0], list) else [data]
-          # --paginate returns array of arrays for REST list endpoints via gh api; flatten safely
-          flat = []
-          for item in data:
-              if isinstance(item, list):
-                  flat.extend(item)
-              else:
-                  flat.append(item)
-          for rel in flat:
+          for rel in data:
               if rel.get('draft'):
                   continue
               boots = [a['name'] for a in rel.get('assets', []) if a['name'].startswith('boot_b-') and a['name'].endswith('.img')]
