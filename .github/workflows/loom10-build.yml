@@ -196,5 +196,13 @@ jobs:
           else
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           fi
-          gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          for f in artifacts/*; do
+            [ -f "$f" ] || continue
+            ok=0
+            for attempt in 1 2 3 4; do
+              if gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber; then ok=1; break; fi
+              echo "upload retry $attempt for $f" >&2; sleep 5
+            done
+            [ "$ok" -eq 1 ] || { echo "failed upload $f" >&2; exit 1; }
+          done
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,assets --jq '{tag:.tagName,assetCount:(.assets|length)}'
