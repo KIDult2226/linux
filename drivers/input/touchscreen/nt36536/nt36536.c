@@ -600,13 +600,16 @@ static void nvt_ts_set_touch_abs_params(void)
  * map it onto the display with the same inversion and swap as the fingers,
  * which nvt_ts_set_touch_abs_params() has parsed into ts->prop already.
  */
+#define NVT_PEN_DEFAULT_RES	140
+#define NVT_PEN_TILT_RES	57
+
 static void nvt_ts_set_pen_abs_params(void)
 {
 	struct input_dev *pen = ts->pen_input_dev;
 	struct device *dev = &ts->client->dev;
 	unsigned int scale = ts->variant->pen_coord_scale;
 	unsigned int axis_x = ABS_X, axis_y = ABS_Y;
-	u32 mm;
+	u32 mm, res_x = NVT_PEN_DEFAULT_RES, res_y = NVT_PEN_DEFAULT_RES;
 
 	if (!pen)
 		return;
@@ -620,11 +623,17 @@ static void nvt_ts_set_pen_abs_params(void)
 	input_set_abs_params(pen, axis_x, 0, ts->pen_prop.max_x, 0, 0);
 	input_set_abs_params(pen, axis_y, 0, ts->pen_prop.max_y, 0, 0);
 
-	/* touchscreen-x/y-mm are the lengths of the controller axes */
+	/*
+	 * touchscreen-x/y-mm are the lengths of the controller axes.  The
+	 * NVT capacitive pen reports in a 10x finer grid; convert that grid
+	 * to physical units/mm instead of relying on userspace hwdb quirks.
+	 */
 	if (!device_property_read_u32(dev, "touchscreen-x-mm", &mm) && mm)
-		input_abs_set_res(pen, axis_x, (ts->pen_prop.max_x + 1) / mm);
+		res_x = DIV_ROUND_CLOSEST(ts->pen_prop.max_x + 1, mm);
 	if (!device_property_read_u32(dev, "touchscreen-y-mm", &mm) && mm)
-		input_abs_set_res(pen, axis_y, (ts->pen_prop.max_y + 1) / mm);
+		res_y = DIV_ROUND_CLOSEST(ts->pen_prop.max_y + 1, mm);
+	input_abs_set_res(pen, axis_x, res_x);
+	input_abs_set_res(pen, axis_y, res_y);
 }
 
 /*******************************************************
@@ -1872,6 +1881,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		input_set_abs_params(ts->pen_input_dev, ABS_DISTANCE, 0, PEN_DISTANCE_MAX, 0, 0);
 		input_set_abs_params(ts->pen_input_dev, ABS_TILT_X, PEN_TILT_MIN, PEN_TILT_MAX, 0, 0);
 		input_set_abs_params(ts->pen_input_dev, ABS_TILT_Y, PEN_TILT_MIN, PEN_TILT_MAX, 0, 0);
+		input_abs_set_res(ts->pen_input_dev, ABS_TILT_X, NVT_PEN_TILT_RES);
+		input_abs_set_res(ts->pen_input_dev, ABS_TILT_Y, NVT_PEN_TILT_RES);
 
 		sprintf(ts->pen_phys, "input/pen");
 		ts->pen_input_dev->name = NVT_PEN_NAME;

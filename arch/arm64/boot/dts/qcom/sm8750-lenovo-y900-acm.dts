@@ -168,7 +168,7 @@
 &{/soc@0/stm@10002000} { status = "disabled"; };
 &{/soc@0/tn@109ab000} { status = "disabled"; };
 &{/reserved-memory} { /delete-node/ demura_region_0; /delete-node/ demura_region_1; };
-&tlmm { gpio-reserved-ranges = <36 4>, <74 1>, <86 3>, <97 2>, <100 1>, <161 1>; };
+&tlmm { gpio-reserved-ranges = <36 4>, <74 1>, <86 1>, <88 1>, <97 2>, <100 1>, <161 1>; };
 
 / {
 	framebuffer@fc800000 {
@@ -322,6 +322,31 @@
 		ktz,enable-mask = <0x77>;
 		ktz,default-brightness = <1628>;
 		kinetic,secondary;
+	};
+
+	/* Magnetic stylus: OCH1909 hall lines and CPS8601 wireless charger. */
+	och1909_hall: hall@c {
+		compatible = "lenovo,tb522fu-och1909";
+		reg = <0x0c>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pen_hall_default>;
+		/* GPIO54: main hall, GPIO67: auxiliary hall (active low). */
+		hall-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>,
+			     <&tlmm 67 GPIO_ACTIVE_LOW>;
+		status = "okay";
+	};
+
+	cps8601_wls: charger@41 {
+		compatible = "lenovo,tb522fu-cps8601";
+		reg = <0x41>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cps_int_default &cps_boost_en_default>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <87 IRQ_TYPE_EDGE_FALLING>;
+		boost-gpios = <&tlmm 127 GPIO_ACTIVE_HIGH>;
+		tx-en-gpios = <&tlmm 129 GPIO_ACTIVE_HIGH>;
+		lenovo,hall-sensor = <&och1909_hall>;
+		status = "okay";
 	};
 };
 
@@ -520,6 +545,9 @@
 		panel = <&panel>;
 		touchscreen-size-x = <2560>;
 		touchscreen-size-y = <3840>;
+		/* Physical glass: 2560px/183mm and 3840px/275mm. */
+		touchscreen-x-mm = <183>;
+		touchscreen-y-mm = <275>;
 		/* Native TL=(maxX,0), TR=(maxX,maxY): invert X before swap. */
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
@@ -597,7 +625,7 @@
 
 /* Stock keyboard: GENI SE15, 921600 8N1, dedicated power/detect lines. */
 &tlmm {
-	gpio-reserved-ranges = <36 4>, <74 1>, <86 3>, <97 2>, <100 1>, <161 1>;
+	gpio-reserved-ranges = <36 4>, <74 1>, <86 1>, <88 1>, <97 2>, <100 1>, <161 1>;
 
 	keyboard_tx: keyboard-tx-state {
 		pins = "gpio30";
@@ -645,6 +673,28 @@
 		drive-strength = <2>;
 		bias-pull-down;
 		input-enable;
+	};
+
+	/* Magnetic stylus hall inputs and CPS8601 control lines. */
+	pen_hall_default: pen-hall-default-state {
+		pins = "gpio54", "gpio67";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+	cps_int_default: cps-int-default-state {
+		pins = "gpio87";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+	cps_boost_en_default: cps-boost-en-default-state {
+		pins = "gpio127", "gpio129";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 };
 

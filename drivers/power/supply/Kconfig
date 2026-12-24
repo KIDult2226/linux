@@ -1203,4 +1203,15 @@ config MACSMC_POWER
 
 	  Say Y or M here if you have an Apple Silicon based Mac.
 
+config CHARGER_TB522FU_PEN
+	tristate "Lenovo TB522FU magnetic stylus CPS8601 charger"
+	depends on I2C && GPIOLIB
+	depends on POWER_SUPPLY
+	help
+	  Driver for the CPS8601 wireless charger and OCH1909 hall inputs
+	  used by the magnetic stylus on the Lenovo Y900 (TB522FU).  It
+	  exports the stylus battery through the standard power_supply class
+	  so UPower can expose /org/freedesktop/UPower/devices/battery_tb522fu_stylus
+	  without a userspace daemon.
+
 endif # POWER_SUPPLY
