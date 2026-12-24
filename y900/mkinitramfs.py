@@ -51,8 +51,8 @@ def main():
     root_id = None
     if a.root_id_file:
         root_id = Path(a.root_id_file).read_text()
-        if not re.fullmatch(r"[0-9a-f]{64}  -\n", root_id):
-            raise SystemExit("root-id file must be one lowercase sha256sum line: <64 hex>  -")
+        if root_id not in ("portable\n",) and not re.fullmatch(r"[0-9a-f]{64}  -\n", root_id):
+            raise SystemExit("root-id file must be one lowercase sha256sum line or 'portable'")
         root_id = root_id.encode()
     ref = gzip.decompress(Path(a.ref).read_bytes())
     entries, tail = parse_cpio(ref)

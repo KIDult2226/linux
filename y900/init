@@ -79,28 +79,48 @@ modprobe -v phy_qcom_qmp_ufs || fail "modprobe phy_qcom_qmp_ufs failed"
 modprobe -v qcom_ice || fail "modprobe qcom_ice failed"
 modprobe -v ufs_qcom || fail "modprobe ufs_qcom failed"
 
+find_userdata() {
+    for ue in /sys/class/block/*/uevent; do
+        [ -r "$ue" ] || continue
+        grep -qx 'PARTNAME=userdata' "$ue" || continue
+        node=${ue%/uevent}
+        name=${node##*/}
+        [ -b "/dev/$name" ] || continue
+        echo "$name"
+        return 0
+    done
+    return 1
+}
+
+userdata_name=
 for i in $(seq 1 60); do
-    [ -b /dev/sda16 ] && break
     mdev -s
+    if userdata_name=$(find_userdata); then
+        break
+    fi
     sleep 1
 done
-[ -b /dev/sda16 ] || fail "no /dev/sda16"
+[ -n "$userdata_name" ] || fail "no userdata partition"
+userdata_dev="/dev/$userdata_name"
+userdata_node="/sys/class/block/$userdata_name"
+echo "Y900: userdata device $userdata_dev (start=$(cat "$userdata_node/start" 2>/dev/null || echo '?') size=$(cat "$userdata_node/size" 2>/dev/null || echo '?'))"
 
 # Even a read-only ext4 mount can process orphans before journal recovery.
 # Keep the first filesystem access in userspace, with the volume unmounted.
 (
     set -eu
     . /check-root
-    check_device /dev/sda16 /sys/class/block/sda16
-    check_filesystem /dev/sda16
+    check_device "$userdata_dev" "$userdata_node"
+    check_filesystem "$userdata_dev"
 ) > /run/y900-root-check.log 2>&1
 rc=$?
 cat /run/y900-root-check.log
 [ "$rc" -eq 0 ] || fail "offline root check failed: $rc"
 echo 'Y900: offline root check passed before first mount' >/dev/kmsg
 
-mount -t ext4 -o rw /dev/sda16 /newroot || fail "mount rw failed"
-cmp /etc/y900-arch-root /newroot/etc/y900-arch-root || fail "root marker changed"
+mount -t ext4 -o rw "$userdata_dev" /newroot || fail "mount rw failed"
+grep -qx 'board=lenovo-tb522fu' /newroot/etc/y900-arch-root || fail "root marker board mismatch"
+grep -qx 'root=arch' /newroot/etc/y900-arch-root || fail "root marker root mismatch"
 tar -xzf /modules.tar.gz -C /newroot || fail "install modules into rootfs"
 mount --move /dev /newroot/dev
 mount --move /proc /newroot/proc

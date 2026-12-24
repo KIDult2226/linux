@@ -8,25 +8,32 @@ check_device() {
     number=$(cat "$node/dev")
     [ "$(stat -c '%t:%T' "$dev")" = "$(printf '%x:%x' "${number%:*}" "${number#*:}")" ] || exit 11
     grep -qx 'PARTNAME=userdata' "$node/uevent" || exit 12
-    grep -qx 'PARTN=16' "$node/uevent" || exit 12
-    [ "$(cat "$node/start")" = 51590464 ] || exit 13
-    [ "$(cat "$node/size")" = 939379352 ] || exit 14
+    # SKU-neutral geometry: 12+256 and 16+512 have different userdata
+    # start/size; only require a real, non-empty, unmounted non-userdata?
+    # partition named userdata (strict builds still bind PARTUUID+ext4 UUID).
+    size=$(cat "$node/size" 2>/dev/null || echo 0)
+    [ "${size:-0}" -gt 0 ] || exit 14
     [ -d "$node/holders" ] && [ -z "$(ls -A "$node/holders")" ] || exit 15
-    [ ! -e /sys/fs/ext4/sda16 ] || exit 16
     awk -v id="$number" '$3 == id { mounted=1 } END { exit (!NR || mounted) }' /proc/self/mountinfo || exit 16
     part=$(sed -n 's/^PARTUUID=//p' "$node/uevent")
     [ -n "$part" ] || exit 17
+    echo "userdata-device=$(basename "$dev") start=$(cat "$node/start" 2>/dev/null || echo '?') size=${size}"
 }
 
 check_identity() {
-    # Match this installation's GPT partition and ext4 UUID as a pair.
+    # ext4 magic + volume label "arch".
     [ "$(hexdump -s 1080 -n 2 -e '1/1 "%02x"' "$1")" = 53ef ] || exit 20
     uuid=$(hexdump -v -s 1128 -n 16 -e '1/1 "%02x"' "$1")
-    printf '%s %s\n' "$part" "$uuid" | sha256sum | cmp - /etc/y900-root-id || exit 21
     [ "$(hexdump -v -s 1144 -n 16 -e '1/1 "%02x"' "$1")" = 61726368000000000000000000000000 ] || exit 22
+    # Portable release builds carry "portable" and accept any own rootfs;
+    # strict builds still bind the PARTUUID+ext4-UUID pair.
+    if [ -s /etc/y900-root-id ] && ! grep -qx 'portable' /etc/y900-root-id; then
+        printf '%s %s\n' "$part" "$uuid" | sha256sum | cmp - /etc/y900-root-id || exit 21
+    fi
     # Catastrophic mode reads the marker without requiring healthy bitmaps.
     debugfs -c -R 'cat /etc/y900-arch-root' "$1" > /run/root-marker
-    cmp /etc/y900-arch-root /run/root-marker || exit 23
+    grep -qx 'board=lenovo-tb522fu' /run/root-marker || exit 23
+    grep -qx 'root=arch' /run/root-marker || exit 23
 }
 
 clean_superblock() {

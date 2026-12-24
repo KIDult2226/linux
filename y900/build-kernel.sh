@@ -83,6 +83,12 @@ python3 y900/initramfs-early-gpucc.py --ref y900/arch-initramfs-final.cpio.gz --
 if [[ -n ${Y900_ROOT_ID_FILE:-} ]]; then
 	python3 y900/mkinitramfs.py --ref /tmp/loom10-initramfs-base.cpio.gz --modules "$OUT/modules.tar.gz" \
 		--out "$INIT" --root-id-file "$Y900_ROOT_ID_FILE"
+elif [[ ${Y900_PORTABLE_ROOT_ID:-1} != 0 ]]; then
+	portable_root_id=$(mktemp /tmp/y900-root-id.XXXXXX)
+	printf 'portable\n' > "$portable_root_id"
+	python3 y900/mkinitramfs.py --ref /tmp/loom10-initramfs-base.cpio.gz --modules "$OUT/modules.tar.gz" \
+		--out "$INIT" --root-id-file "$portable_root_id"
+	rm -f "$portable_root_id"
 else
 	python3 y900/mkinitramfs.py --ref /tmp/loom10-initramfs-base.cpio.gz --modules "$OUT/modules.tar.gz" --out "$INIT"
 fi
