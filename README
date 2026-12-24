@@ -1,3 +1,30 @@
+Y900 / TB522FU Linux porting fork
+=================================
+
+Fork of `torvalds/linux` maintained by KIDult2226 as part of the
+[Y900 / TB522FU Linux porting hub](https://github.com/KIDult2226/y900-porting).
+Branch: `y900/loom10` (current head `e2539e91c`).
+
+通用 / Universal (reusable outside TB522FU):
+* Linux 7.4 MSM/Adreno/DRM and `libdisplay-info` build compatibility used by the
+  Y900 desktop stack.
+* Portable `boot_b` root-id check (`y900/check-root`, `init`) that discovers
+  `PARTNAME=userdata` and validates ext4 label/markers across 8+128 / 12+256 /
+  16+512 SKUs; release asset contract and `y900/build-kernel.sh` build tooling.
+
+Y900 / 8E (SM8750) 专用 / specific additions:
+* Lenovo TB522FU device tree/overlay, panel/DSI (NT36536 dual-DSI, double-tap
+  wake), Adreno A8xx/GPUCC/SMMU, audio (1023/aw88461), keyboard RGB, AW22127
+  ring light, PM8550 flashlight, SD/QUP, IRIS/Gaze/AON camera and NPU CDSP.
+* `ath12k` suspend/WoWLAN fixes; `qcom_battmgr` charge-behaviour/ownership and
+  CPS8601 charging/UPower integration; `nt36536` native stylus resolution.
+* Camera drivers and DT wiring for OV13B10 / GT9772B / SC820ACS plus companion
+  services; initramfs packaging and `y900/aon-cam/`.
+* Releases contain portable `boot_b`, `Image`, `modules.tar.gz`, DTB, userspace
+  tar, NPU/IRIS/camera/AON/PM3 companion assets and `SHA256SUMS`;
+  `y900-porting/flash/arch/board/self-update.sh` auto-selects the latest
+  suitable GitHub release (override with `RELEASE_TAG=<tag>`).
+
 Linux kernel
 ============
 
