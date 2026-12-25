@@ -24,12 +24,29 @@ struct sp_lane {
 
 /* Preserve the CP178 measured cold window. RE/25 is a normal estimate,
  * not proof that the transport stalled. A bad GET is never a silent frame. */
-static inline int sp_validate(const struct sp_lane *p, unsigned int ch)
+/* SP_RX VMAX is a signed Q16.16 offset from a fixed factory base. A GET
+ * returns base + offset; a write receives the offset. Board probe 2026-12-25:
+ * write 0 -> base 0xffb4e687 (ch0/1) / 0xffe1ff41 (ch2..5), and every
+ * nonzero write X read back as base + X modulo 2^32. See README.md. */
+static inline unsigned int sp_vmax_base(unsigned int ch)
+{
+	return ch < 2 ? 0xffb4e687U : 0xffe1ff41U;
+}
+
+static inline unsigned int sp_vmax_expected(unsigned int ch,
+					    unsigned int offset)
+{
+	return sp_vmax_base(ch) + offset;
+}
+
+static inline int sp_validate(const struct sp_lane *p, unsigned int ch,
+			      unsigned int vmax_offset)
 {
 	static const unsigned int re[] = {26750, 27238, 26546, 26963, 27324, 26218};
 	unsigned int tolerance = re[ch] / 20;
 
-	if (p->re != re[ch] || p->vmax != (ch < 2 ? 0xffb4e687U : 0xffe1ff41U))
+	if (p->re != re[ch] ||
+	    p->vmax != sp_vmax_expected(ch, vmax_offset))
 		return -EUCLEAN;
 	/* Only the complete factory cold tuple is pending. A mixed tuple,
 	 * invalid temperature or a transport -EAGAIN is a failure. */

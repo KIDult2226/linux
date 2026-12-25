@@ -191,4 +191,36 @@ static int read_aw(struct q6apm *apm, u32 ch, u32 inner, u32 *data, u32 len)
 	return 0;
 }
 
+/* PAL 0x3985d8 / 0x397448: VMAX write framing. Legacy ch0..3 uses the
+ * 24-byte aw_dsp_msg_t header + raw u32; ch4..5 uses the 40-byte extended
+ * header with checksum over bytes [4, 44) + raw u32. */
+static int write_aw(struct q6apm *apm, u32 ch, u32 inner, u32 value)
+{
+	static const u32 outer[] = { 0x10013d2a, 0x10013d2b, 0x10013d37 };
+	const u32 pid = outer[ch / 2];
+	const bool ext = ch >= 4;
+	u32 frame[11] = {};
+	u32 len;
+
+	if (ext) {
+		frame[1] = 0x10000000;
+		frame[2] = 1;		/* WRITE_DATA */
+		frame[3] = inner;
+		frame[4] = ch;
+		frame[5] = 1;
+		frame[6] = sizeof(value);
+		frame[10] = value;
+		frame[0] = checksum(frame, sizeof(frame));
+		len = sizeof(frame);
+	} else {
+		frame[0] = 0;		/* aw_dsp_msg_t.type */
+		frame[1] = inner;
+		frame[2] = 1;		/* version */
+		frame[6] = value;
+		len = 7 * sizeof(u32);
+	}
+	return exchange(apm, param(APM_CMD_SET_CFG, AW_RX_IID, pid, frame, len),
+			ext ? "write-vmax-ext" : "write-vmax");
+}
+
 #endif

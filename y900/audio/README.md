@@ -3,19 +3,30 @@
 This directory contains the GPL kernel source/patches for the Y900 stock-like
 speaker chain on `7.4.0-rc7-tb522fu-loom10`.
 
-Status: **feature branch only** (`y900/audio-loom10-stock`, based on
-`y900/loom10` at `077c9c4da`). Host static/compile verification is complete;
-board validation is pending and the branch must not be merged to `y900/loom10`
-until guarded hardware verification passes.
+Status: **merged into `y900/loom10`** (from `y900/audio-chains` @ `8c718100b`,
+based on `fa3bc1cfe`). Host module builds (`q6apm`/`aw88461`/`vi`/`spk_id`) and
+the topology builder check passed. The board SP_RX VMAX write/read probe was
+exercised; final guarded playback/integration verification (loading the final
+build, offset-tracking validation, protection response and desktop acceptance)
+is **PENDING** in the next controlled audio window.
 
 ## In-tree patches
 
 - `sound/soc/codecs/aw88461.c`: fixed 1023/raw 0xc016 playback with the
   factory ACF temperature/VBAT monitor. The monitor applies `ipeak` and
   `profile + max(1023 - volume, monitor_gain)` gain floor, matching the
-  stock kernel monitor; there is no fixed-767 fallback. VMAX is logged only
-  because the stock kernel VMAX builder is a no-op (userspace PAL owns the
-  SP_RX VMAX path). Stop/fault still hard-mute hardware.
+  stock kernel monitor; there is no fixed-767 fallback. VMAX is forwarded
+  asynchronously to q6apm's `tb522fu_sp_vmax` sink when present; q6apm uses
+  the stock PAL six-channel SP_RX setParam framing (outer
+  `0x10013d2a/2b/37`, inner VMAX `0x10013d17/18`). SP_RX `GET` returns
+  `base + signed Q16.16 offset` and writes receive the offset; `aw_pair.c`
+  exposes readback and a root-only `aw_vmax_probe` diagnostic, and
+  `sp_validate()` checks the last successfully written offset. See
+  [VMAX-Q16-EVIDENCE.md](VMAX-Q16-EVIDENCE.md) for the board probe data,
+  Q16.16 arithmetic and final build boundary. If the q6apm sink is absent,
+  VMAX remains log-only. Factory CALI_RE is sent at start; dynamic
+  per-unit F0/Te/R0 calibration remains outside this kernel path.
+  Stop/fault still hard-mute hardware.
 - `sound/soc/qcom/sc8280xp.c`: allow the `SECONDARY_TDM_TX_0` backend to
   negotiate the same 8-channel/32-bit format as `SECONDARY_TDM_RX_0`.
 
@@ -31,9 +42,11 @@ until guarded hardware verification passes.
 - `vi/`: `tb522fu_vi.ko` pre-coldplug DT overlay module (source and generated
   `vi.inc` overlay cells committed here; no firmware blob).
 - `topology/`: m4 topology sources for volume-only/protection/full companion
-  candidates. The stock `lowlatency.bin` (Awinic Mojito payload) and ACDB
-  calibration input are private and are not committed; see
-  `y900/audio/deploy/MANIFEST.md` and `REPORT.md`.
+  candidates. `topology/build-topology.py` builds the full companion
+  SAL/SP_RX/SPLITTER graph from private extracted inputs and validates the
+  generated binary; see `topology/README.md`. The stock `lowlatency.bin`
+  (Awinic Mojito payload) and ACDB calibration input are private and are not
+  committed; see `y900/audio/deploy/MANIFEST.md` and `REPORT.md`.
 - `deploy/`: guarded deploy/rollback/acceptance scripts and docs. Generated
   `.ko`, topology `.bin`, ACF, and checksum manifests are private artifacts;
   do not commit them to this public repository.

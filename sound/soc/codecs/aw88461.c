@@ -23,6 +23,9 @@
 #include "aw88395/aw88395_device.h"
 #include "aw_monitor_core.h"
 
+/* Optional q6apm sink. decl only: q6apm may be absent, so use symbol_get. */
+void tb522fu_sp_vmax(u32 ch, u32 vmax);
+
 static bool aw88461_monitor_enable = true;
 module_param_named(monitor, aw88461_monitor_enable, bool, 0444);
 MODULE_PARM_DESC(monitor, "Enable factory ACF temperature/VBAT ipeak and gain derating (default 1)");
@@ -79,6 +82,8 @@ struct aw88461 {
 	u16 ipeak_ceiling;
 	bool ipeak_ceiling_valid;
 	bool mon_vmax_logged;
+	u32 last_vmax;
+	bool last_vmax_valid;
 	unsigned int volume;
 	unsigned int volume_limit;
 	unsigned int profile_volume;
@@ -162,8 +167,10 @@ static unsigned int aw88461_effective_att(struct aw88461 *amp)
 
 /*
  * Stock AW882XX kernel monitor: ACF temperature/VBAT tables apply an ipeak
- * ceiling and a gain floor.  VMAX is logged only here because the stock
- * kernel VMAX builder is a no-op; userspace PAL owns the SP_RX VMAX path.
+ * ceiling and a gain floor. VMAX is forwarded asynchronously to q6apm's
+ * stock SP_RX setParam lane when present (the vendor kernel VMAX builder
+ * is a no-op; userspace PAL normally owns this write path). Without the
+ * q6apm sink it stays log-only.
  */
 static void aw88461_monitor_stop(struct aw88461 *amp)
 {
@@ -179,15 +186,25 @@ static void aw88461_monitor_start(struct aw88461 *amp)
 		return;
 	WRITE_ONCE(amp->mon_running, true);
 	amp->mon_errors = 0;
+	/* A new playback owns a new SP_RX graph; resend the current VMAX.
+	 * Keep skip-zero for the first VMAX=0 (the graph default is base). */
+	amp->last_vmax_valid = false;
 	mod_delayed_work(system_wq, &amp->mon_work, 0);
 }
 
 static void aw88461_dsp_write_vmax(struct aw88461 *amp, u32 vmax)
 {
+	typeof(&tb522fu_sp_vmax) send = symbol_get(tb522fu_sp_vmax);
+
+	if (send) {
+		send(amp->aw_dev.channel, vmax);
+		symbol_put(tb522fu_sp_vmax);
+	}
 	if (!amp->mon_vmax_logged) {
 		dev_info(amp->aw_dev.dev,
-			 "ACF monitor requests VMAX=0x%08x; stock kernel VMAX writer is no-op; left unapplied (ipeak/gain active)\n",
-			 vmax);
+			 "ACF monitor VMAX=0x%08x %s\n", vmax,
+			 send ? "forwarded to q6apm SP_RX setParam path" :
+				"left log-only (q6apm VMAX sink absent)");
 		amp->mon_vmax_logged = true;
 	}
 }
@@ -282,8 +299,13 @@ static void aw88461_monitor_work(struct work_struct *work)
 		}
 	}
 
-	if (r.vmax != AWM_VMAX_NONE && r.vmax != 0)
-		aw88461_dsp_write_vmax(amp, r.vmax);
+	if (r.vmax != AWM_VMAX_NONE &&
+	    (!amp->last_vmax_valid || amp->last_vmax != r.vmax)) {
+		if (r.vmax != 0 || amp->last_vmax_valid)
+			aw88461_dsp_write_vmax(amp, r.vmax);
+		amp->last_vmax = r.vmax;
+		amp->last_vmax_valid = true;
+	}
 
 reschedule:
 	if (READ_ONCE(amp->mon_running))

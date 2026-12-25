@@ -55,6 +55,21 @@ int aw_configure(struct q6apm *apm)
 	return ret;
 }
 
+int aw_read_vmax(struct q6apm *apm, u32 ch, u32 *vmax)
+{
+	if (ch >= SP_LANES || !vmax)
+		return -EINVAL;
+	return read_aw(apm, ch, (ch & 1) ? 0x10013d18 : 0x10013d17,
+		       vmax, sizeof(*vmax));
+}
+
+int aw_write_vmax(struct q6apm *apm, u32 ch, u32 vmax)
+{
+	if (ch >= SP_LANES)
+		return -EINVAL;
+	return write_aw(apm, ch, (ch & 1) ? 0x10013d18 : 0x10013d17, vmax);
+}
+
 int aw_start(struct q6apm *apm, u32 mbdrc_iid)
 {
 	int ret;
@@ -62,7 +77,7 @@ int aw_start(struct q6apm *apm, u32 mbdrc_iid)
 	ret = exchange(apm, param(APM_CMD_SET_CFG, AW_RX_IID, 0x10013d32,
 				  aw_factory_re, sizeof(aw_factory_re)), "factory-re");
 	if (!ret)
-		ret = aw_snapshot(apm, NULL, mbdrc_iid);
+		ret = aw_snapshot(apm, NULL, mbdrc_iid, NULL);
 	dev_info(apm->dev, "AW pair started rc=%d\n", ret);
 	return ret;
 }
@@ -70,7 +85,8 @@ int aw_start(struct q6apm *apm, u32 mbdrc_iid)
 /* A NULL lane array is the muted startup check of both endpoints, the crossover
  * and all six factory calibrations. During playback return the pending lane
  * mask only after all six replies passed framing, RE, VMAX and range checks. */
-int aw_snapshot(struct q6apm *apm, struct sp_lane *lanes, u32 mbdrc_iid)
+int aw_snapshot(struct q6apm *apm, struct sp_lane *lanes, u32 mbdrc_iid,
+		const u32 *vmax_offsets)
 {
 	int ret;
 	u32 ch, pending = 0;
@@ -120,7 +136,8 @@ int aw_snapshot(struct q6apm *apm, struct sp_lane *lanes, u32 mbdrc_iid)
 			.re = re, .st = st[4 * side], .r0 = st[4 * side + 1],
 			.te = st[4 * side + 2], .t0 = st[4 * side + 3], .vmax = vmax,
 		};
-		ret = sp_validate(&lanes[ch], ch);
+		ret = sp_validate(&lanes[ch], ch,
+				  vmax_offsets ? vmax_offsets[ch] : 0);
 		if (ret == -EAGAIN)
 			pending |= BIT(ch);
 		else if (ret)
