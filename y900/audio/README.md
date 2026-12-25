@@ -31,9 +31,11 @@ until guarded hardware verification passes.
 - `vi/`: `tb522fu_vi.ko` pre-coldplug DT overlay module (source and generated
   `vi.inc` overlay cells committed here; no firmware blob).
 - `topology/`: m4 topology sources for volume-only/protection/full companion
-  candidates. The stock `lowlatency.bin` (Awinic Mojito payload) and ACDB
-  calibration input are private and are not committed; see
-  `y900/audio/deploy/MANIFEST.md` and `REPORT.md`.
+  candidates. `topology/build-topology.py` builds the full companion
+  SAL/SP_RX/SPLITTER graph from private extracted inputs and validates the
+  generated binary; see `topology/README.md`. The stock `lowlatency.bin`
+  (Awinic Mojito payload) and ACDB calibration input are private and are not
+  committed; see `y900/audio/deploy/MANIFEST.md` and `REPORT.md`.
 - `deploy/`: guarded deploy/rollback/acceptance scripts and docs. Generated
   `.ko`, topology `.bin`, ACF, and checksum manifests are private artifacts;
   do not commit them to this public repository.
