@@ -3,10 +3,11 @@
 This directory contains the GPL kernel source/patches for the Y900 stock-like
 speaker chain on `7.4.0-rc7-tb522fu-loom10`.
 
-Status: **feature branch only** (`y900/audio-loom10-stock`, based on
-`y900/loom10` at `077c9c4da`). Host static/compile verification is complete;
-board validation is pending and the branch must not be merged to `y900/loom10`
-until guarded hardware verification passes.
+Status: **feature branch** (`y900/audio-chains`, based on `y900/loom10` at
+`fa3bc1cfe`). Host compile/static checks are complete and the board SP_RX
+VMAX write/read probe was exercised; final guarded playback/integration
+verification belongs in the next audio window. Do not merge to `y900/loom10`
+until that hardware verification passes.
 
 ## In-tree patches
 
@@ -16,8 +17,13 @@ until guarded hardware verification passes.
   stock kernel monitor; there is no fixed-767 fallback. VMAX is forwarded
   asynchronously to q6apm's `tb522fu_sp_vmax` sink when present; q6apm uses
   the stock PAL six-channel SP_RX setParam framing (outer
-  `0x10013d2a/2b/37`, inner VMAX `0x10013d17/18`). If the q6apm sink is
-  absent, VMAX remains log-only. Factory CALI_RE is sent at start; dynamic
+  `0x10013d2a/2b/37`, inner VMAX `0x10013d17/18`). SP_RX `GET` returns
+  `base + signed Q16.16 offset` and writes receive the offset; `aw_pair.c`
+  exposes readback and a root-only `aw_vmax_probe` diagnostic, and
+  `sp_validate()` checks the last successfully written offset. See
+  [VMAX-Q16-EVIDENCE.md](VMAX-Q16-EVIDENCE.md) for the board probe data,
+  Q16.16 arithmetic and final build boundary. If the q6apm sink is absent,
+  VMAX remains log-only. Factory CALI_RE is sent at start; dynamic
   per-unit F0/Te/R0 calibration remains outside this kernel path.
   Stop/fault still hard-mute hardware.
 - `sound/soc/qcom/sc8280xp.c`: allow the `SECONDARY_TDM_TX_0` backend to

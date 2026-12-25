@@ -1,5 +1,9 @@
 # loom10 原厂 DSP 链移植报告(主机候选,未部署)
 
+> 更新（2026-12-25，`y900/audio-chains` 分支）：SP_RX VMAX 桥接/回读探针已实现并在
+> Y900 实测；Q16.16 offset 证据见 `../VMAX-Q16-EVIDENCE.md`。本文以下为早期移植
+> 快照，其中“VMAX 尚未实现 PAL 路径”仅为历史状态。
+
 ## 目标与边界
 把原厂 Android LL 内放链中缺失的 **Awinic Mojito SKT + SP_RX/SP_TX companion 图 + Awinic ACF MONITOR** 恢复到当前 `7.4.0-rc7-tb522fu-loom10`。仅主机编译/静态验证,未修改平板。
 

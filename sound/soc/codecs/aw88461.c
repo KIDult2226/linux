@@ -167,8 +167,10 @@ static unsigned int aw88461_effective_att(struct aw88461 *amp)
 
 /*
  * Stock AW882XX kernel monitor: ACF temperature/VBAT tables apply an ipeak
- * ceiling and a gain floor.  VMAX is logged only here because the stock
- * kernel VMAX builder is a no-op; userspace PAL owns the SP_RX VMAX path.
+ * ceiling and a gain floor. VMAX is forwarded asynchronously to q6apm's
+ * stock SP_RX setParam lane when present (the vendor kernel VMAX builder
+ * is a no-op; userspace PAL normally owns this write path). Without the
+ * q6apm sink it stays log-only.
  */
 static void aw88461_monitor_stop(struct aw88461 *amp)
 {
@@ -184,6 +186,9 @@ static void aw88461_monitor_start(struct aw88461 *amp)
 		return;
 	WRITE_ONCE(amp->mon_running, true);
 	amp->mon_errors = 0;
+	/* A new playback owns a new SP_RX graph; resend the current VMAX.
+	 * Keep skip-zero for the first VMAX=0 (the graph default is base). */
+	amp->last_vmax_valid = false;
 	mod_delayed_work(system_wq, &amp->mon_work, 0);
 }
 

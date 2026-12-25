@@ -1,5 +1,10 @@
 # TB522FU 原厂忠实音频内核包(loom10 主机候选)
 
+> 更新（2026-12-25，`y900/audio-chains` 分支）：后续增量已实现 SP_RX VMAX
+> setParam/getParam 桥接、只读回显探针与 Q16.16 offset 验证；本文以下内容为早期
+> 包快照，VMAX “尚未实现”的限制仅适用于该历史包。最新状态与实机探针证据见
+> `../README.md` 和 `../VMAX-Q16-EVIDENCE.md`。
+
 目标内核:`7.4.0-rc7-tb522fu-loom10`(构建源 `R/loom10/merged`,artifact `R/loom10/artifact/Module.symvers`)。
 状态:**仅主机编译/静态验证,未部署到平板,未实机验收。**
 
