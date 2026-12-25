@@ -89,6 +89,7 @@ enum qcom_battmgr_variant {
 #define USB_INPUT_CURR_LIMIT		5
 #define USB_TYPE			6
 #define USB_ADAP_TYPE			7
+#define USB_REAL_TYPE			11
 #define USB_MOISTURE_DET_EN		8
 #define USB_MOISTURE_DET_STS		9
 
@@ -115,6 +116,13 @@ enum qcom_battmgr_variant {
  */
 #define LENOVO_INPUT_SUSPEND		6
 #define LENOVO_CHARGING_ENABLE		9
+#define LENOVO_BATTERY_MAINTENANCE	10
+#define LENOVO_BATTERY_MAINTENANCE20	11
+#define LENOVO_BATTERY_PROTECTION	14
+#define LENOVO_BATTERY_PROTECTION_EU	15
+#define LENOVO_BATTERY_RECHARGE		16
+#define LENOVO_BATTERY_ITERM		18
+#define LENOVO_BATTERY_CHARGER_FV	22
 
 /* GLINK request opcodes for the Lenovo property namespace. */
 #define BATTMGR_LENOVO_PROPERTY_GET	0x60
@@ -438,6 +446,38 @@ static int qcom_battmgr_lenovo_read(struct qcom_battmgr *battmgr,
 	return ret;
 }
 
+/* Read one battery/USB/Lenovo property through the single-request path. */
+static int lenovo_get_prop(struct qcom_battmgr *battmgr, u32 opcode, u32 property,
+			   u32 *value)
+{
+	int ret;
+
+	ret = qcom_battmgr_lenovo_request(battmgr, opcode, property, 0);
+	if (!ret)
+		*value = battmgr->lenovo_value;
+
+	return ret;
+}
+
+/*
+ * Lenovo firmware reports the stock QTI adapter type in USB property 7
+ * (USB_ADAP_TYPE).  Raw 0..8 match the mainline enum, raw 9 is the vendor
+ * BrickID (Linux APPLE_BRICK_ID follows the PD AVS entries), and raw
+ * 128..130 are HVDCP/QC2/QC3/QC3.5 chargers.  Linux has no USB type for
+ * HVDCP; map those to DCP as other mainline charger drivers do, so the
+ * usb_type sysfs read never returns an out-of-range enum value (-EINVAL).
+ */
+static enum power_supply_usb_type lenovo_adapter_type(u32 raw)
+{
+	if (raw <= POWER_SUPPLY_USB_TYPE_PD_PPS)
+		return raw;
+	if (raw == 9)
+		return POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID;
+	if (raw >= 128 && raw <= 130)
+		return POWER_SUPPLY_USB_TYPE_DCP;
+	return POWER_SUPPLY_USB_TYPE_UNKNOWN;
+}
+
 /* Keep these requests out of power_supply's extension and uevent paths.
  * The firmware accepts only one in-flight request, including telemetry. */
 static int lenovo_status(struct qcom_battmgr *battmgr, u32 *enabled, u32 *suspend)
@@ -529,6 +569,77 @@ static ssize_t lenovo_probe_show(struct device *dev, struct device_attribute *at
 }
 static DEVICE_ATTR_ADMIN_RO(lenovo_probe);
 
+/* Raw adapter/real-type identities for protocol-aware userspace policy. */
+static ssize_t lenovo_usb_identity_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 adapter7, real11;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = lenovo_get_prop(battmgr, BATTMGR_USB_PROPERTY_GET,
+			      USB_ADAP_TYPE, &adapter7);
+	if (ret)
+		return ret;
+	ret = lenovo_get_prop(battmgr, BATTMGR_USB_PROPERTY_GET,
+			      USB_REAL_TYPE, &real11);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "adapter7=%u real11=%u\n", adapter7, real11);
+}
+static DEVICE_ATTR_ADMIN_RO(lenovo_usb_identity);
+
+/* Read-only firmware charging settings used to diagnose full/recharge loops. */
+static ssize_t lenovo_settings_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	static const struct {
+		const char *name;
+		u32 opcode;
+		u32 property;
+	} settings[] = {
+		{ "chg_ctrl_en", BATTMGR_BAT_PROPERTY_GET, BATT_CHG_CTRL_EN },
+		{ "chg_ctrl_start", BATTMGR_BAT_PROPERTY_GET, BATT_CHG_CTRL_START_THR },
+		{ "chg_ctrl_end", BATTMGR_BAT_PROPERTY_GET, BATT_CHG_CTRL_END_THR },
+		{ "maintenance", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_MAINTENANCE },
+		{ "maintenance20", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_MAINTENANCE20 },
+		{ "protection", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_PROTECTION },
+		{ "protection_eu", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_PROTECTION_EU },
+		{ "recharge_setting", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_RECHARGE },
+		{ "iterm", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_ITERM },
+		{ "charger_fv", BATTMGR_LENOVO_PROPERTY_GET, LENOVO_BATTERY_CHARGER_FV },
+	};
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	ssize_t count = 0;
+	size_t i;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	for (i = 0; i < ARRAY_SIZE(settings); i++) {
+		u32 value;
+		int ret;
+
+		ret = lenovo_get_prop(battmgr, settings[i].opcode,
+				      settings[i].property, &value);
+		if (ret)
+			count += sysfs_emit_at(buf, count, "%s=error\n",
+					       settings[i].name);
+		else
+			count += sysfs_emit_at(buf, count, "%s=%u\n",
+					       settings[i].name, value);
+	}
+
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RO(lenovo_settings);
+
 static ssize_t lenovo_charge_behaviour_show(struct device *dev,
 					    struct device_attribute *attr, char *buf)
 {
@@ -593,6 +704,8 @@ static DEVICE_ATTR_ADMIN_RW(lenovo_charge_behaviour);
 
 static struct attribute *lenovo_attrs[] = {
 	&dev_attr_lenovo_probe.attr,
+	&dev_attr_lenovo_usb_identity.attr,
+	&dev_attr_lenovo_settings.attr,
 	&dev_attr_lenovo_charge_behaviour.attr,
 	NULL,
 };
@@ -1291,6 +1404,18 @@ static int qcom_battmgr_usb_get_property(struct power_supply *psy,
 	if (!battmgr->service_up)
 		return -EAGAIN;
 
+	if (battmgr->lenovo_charger && psp == POWER_SUPPLY_PROP_USB_TYPE) {
+		u32 raw;
+
+		guard(mutex)(&battmgr->lock);
+		ret = lenovo_get_prop(battmgr, BATTMGR_USB_PROPERTY_GET,
+				      USB_ADAP_TYPE, &raw);
+		if (ret)
+			return ret;
+		val->intval = lenovo_adapter_type(raw);
+		return 0;
+	}
+
 	if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
 	    battmgr->variant == QCOM_BATTMGR_X1E80100)
 		ret = qcom_battmgr_bat_sc8280xp_update(battmgr, psp);
@@ -1982,6 +2107,34 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 	if (battmgr->lenovo_charger &&
 	    (opcode == BATTMGR_LENOVO_PROPERTY_GET ||
 	     opcode == BATTMGR_LENOVO_PROPERTY_SET)) {
+		qcom_battmgr_lenovo_callback(battmgr, data, len);
+		return;
+	}
+
+	/* USB/battery property GETs issued through the Lenovo request path
+	 * share their opcodes with normal telemetry; match the in-flight
+	 * opcode so their replies reach the waiter instead of the cache.
+	 */
+	if (battmgr->lenovo_charger && opcode == BATTMGR_USB_PROPERTY_GET) {
+		const struct qcom_battmgr_message *resp = data;
+		u32 property;
+
+		if (len < sizeof(*hdr) + sizeof(resp->intval.property))
+			return;
+		property = le32_to_cpu(resp->intval.property);
+		/* These USB properties are read through the Lenovo request
+		 * path; drop late replies instead of publishing stale values.
+		 */
+		if (property == USB_TYPE || property == USB_ADAP_TYPE ||
+		    property == USB_REAL_TYPE ||
+		    READ_ONCE(battmgr->lenovo_opcode) == opcode) {
+			qcom_battmgr_lenovo_callback(battmgr, data, len);
+			return;
+		}
+	}
+
+	if (battmgr->lenovo_charger && READ_ONCE(battmgr->lenovo_opcode) == opcode &&
+	    opcode == BATTMGR_BAT_PROPERTY_GET) {
 		qcom_battmgr_lenovo_callback(battmgr, data, len);
 		return;
 	}
