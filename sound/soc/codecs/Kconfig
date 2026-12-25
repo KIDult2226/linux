@@ -681,6 +681,14 @@ config SND_SOC_AW88461
 	  To compile this driver as a module, choose M here: the module
 	  will be called snd-soc-aw88461.
 
+config SND_SOC_SPK_ID
+	tristate "Lenovo Y900 speaker ID GPIO driver"
+	depends on GPIOLIB && OF
+	help
+	  Read the Lenovo TB522FU speaker strap GPIO and expose its 0/1
+	  level through /sys/kernel/spk_id_gpio_level/spk_id_level, matching
+	  the stock vendor_dlkm interface used by the audio HAL.
+
 config SND_SOC_AW88395_LIB
 	select CRC8
 	tristate

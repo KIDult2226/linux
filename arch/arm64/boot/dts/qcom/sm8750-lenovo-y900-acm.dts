@@ -19,6 +19,13 @@
 		compatible = "syscon";
 		reg = <0x0 0x01fc0000 0x0 0x30000>;
 	};
+
+	speaker_id {
+		status = "okay";
+		spk-id = <&tlmm 46 0>;
+		spk-id-gpio = <&tlmm 46 0>;
+		compatible = "lenovo,speaker_id";
+	};
 };
 
 &scm {
