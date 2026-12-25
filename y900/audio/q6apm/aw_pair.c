@@ -55,6 +55,13 @@ int aw_configure(struct q6apm *apm)
 	return ret;
 }
 
+int aw_write_vmax(struct q6apm *apm, u32 ch, u32 vmax)
+{
+	if (ch >= SP_LANES)
+		return -EINVAL;
+	return write_aw(apm, ch, (ch & 1) ? 0x10013d18 : 0x10013d17, vmax);
+}
+
 int aw_start(struct q6apm *apm, u32 mbdrc_iid)
 {
 	int ret;

@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+void tb522fu_sp_vmax(u32 ch, u32 vmax);
+
 /* Private to q6apm.c. The only playback FE on TB522FU is MM1. All graph,
  * cache and meter lifetimes below are under q6apm_graph_lifecycle_lock.
  * Do not hold an amp lock across a DSP call; the watchdog runs separately. */
@@ -71,6 +73,69 @@ void tb522fu_guard_stream(struct q6apm_graph *fe, struct sp_meter *meter)
 		sp_backend_started(fe->apm);
 }
 EXPORT_SYMBOL_GPL(tb522fu_guard_stream);
+
+/* Stock PAL monitor work publishes one raw VMAX value per channel through
+ * the six-channel SP_RX setParam path. Keep the same asynchronous boundary:
+ * the amp monitor never waits for ADSP; pending values are delivered under
+ * the q6apm graph lifetime lock after the SP preflight is ready. */
+static DEFINE_SPINLOCK(tb522fu_vmax_lock);
+static u32 tb522fu_vmax_value[SP_LANES];
+static unsigned long tb522fu_vmax_mask;
+static void tb522fu_vmax_workfn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(tb522fu_vmax_work, tb522fu_vmax_workfn);
+
+void tb522fu_sp_vmax(u32 ch, u32 vmax)
+{
+	unsigned long flags;
+
+	if (ch >= SP_LANES)
+		return;
+	spin_lock_irqsave(&tb522fu_vmax_lock, flags);
+	tb522fu_vmax_value[ch] = vmax;
+	tb522fu_vmax_mask |= BIT(ch);
+	spin_unlock_irqrestore(&tb522fu_vmax_lock, flags);
+	schedule_delayed_work(&tb522fu_vmax_work, 0);
+}
+EXPORT_SYMBOL_GPL(tb522fu_sp_vmax);
+
+static void tb522fu_vmax_workfn(struct work_struct *work)
+{
+	u32 values[SP_LANES];
+	unsigned long flags, mask;
+	unsigned int i;
+
+	guard(mutex)(&q6apm_graph_lifecycle_lock);
+	spin_lock_irqsave(&tb522fu_vmax_lock, flags);
+	mask = tb522fu_vmax_mask;
+	memcpy(values, tb522fu_vmax_value, sizeof(values));
+	tb522fu_vmax_mask = 0;
+	spin_unlock_irqrestore(&tb522fu_vmax_lock, flags);
+
+	if (!tb522fu_session.apm || !mask)
+		return;
+	if (!tb522fu_session.ready || tb522fu_session.inhibited) {
+		spin_lock_irqsave(&tb522fu_vmax_lock, flags);
+		for (i = 0; i < SP_LANES; i++)
+			if (mask & BIT(i))
+				tb522fu_vmax_value[i] = values[i];
+		tb522fu_vmax_mask |= mask;
+		spin_unlock_irqrestore(&tb522fu_vmax_lock, flags);
+		if (!tb522fu_session.inhibited)
+			schedule_delayed_work(&tb522fu_vmax_work, msecs_to_jiffies(100));
+		return;
+	}
+	for (i = 0; i < SP_LANES; i++) {
+		int rc;
+
+		if (!(mask & BIT(i)))
+			continue;
+		rc = aw_write_vmax(tb522fu_session.apm, i, values[i]);
+		if (rc)
+			dev_warn(tb522fu_session.apm->dev,
+				 "SP VMAX ch=%u value=%#x rc=%d\n",
+				 i, values[i], rc);
+	}
+}
 
 static void sp_poll(struct work_struct *work)
 {

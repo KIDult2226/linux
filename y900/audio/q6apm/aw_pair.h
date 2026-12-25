@@ -27,5 +27,6 @@ int aw_configure(struct q6apm *apm);
 int aw_start(struct q6apm *apm, u32 mbdrc_iid);
 #include "speaker.h"
 int aw_snapshot(struct q6apm *apm, struct sp_lane *lanes, u32 mbdrc_iid);
+int aw_write_vmax(struct q6apm *apm, u32 ch, u32 vmax);
 #endif
 #endif

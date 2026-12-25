@@ -23,6 +23,9 @@
 #include "aw88395/aw88395_device.h"
 #include "aw_monitor_core.h"
 
+/* Optional q6apm sink. decl only: q6apm may be absent, so use symbol_get. */
+void tb522fu_sp_vmax(u32 ch, u32 vmax);
+
 static bool aw88461_monitor_enable = true;
 module_param_named(monitor, aw88461_monitor_enable, bool, 0444);
 MODULE_PARM_DESC(monitor, "Enable factory ACF temperature/VBAT ipeak and gain derating (default 1)");
@@ -79,6 +82,8 @@ struct aw88461 {
 	u16 ipeak_ceiling;
 	bool ipeak_ceiling_valid;
 	bool mon_vmax_logged;
+	u32 last_vmax;
+	bool last_vmax_valid;
 	unsigned int volume;
 	unsigned int volume_limit;
 	unsigned int profile_volume;
@@ -184,10 +189,17 @@ static void aw88461_monitor_start(struct aw88461 *amp)
 
 static void aw88461_dsp_write_vmax(struct aw88461 *amp, u32 vmax)
 {
+	typeof(&tb522fu_sp_vmax) send = symbol_get(tb522fu_sp_vmax);
+
+	if (send) {
+		send(amp->aw_dev.channel, vmax);
+		symbol_put(tb522fu_sp_vmax);
+	}
 	if (!amp->mon_vmax_logged) {
 		dev_info(amp->aw_dev.dev,
-			 "ACF monitor requests VMAX=0x%08x; stock kernel VMAX writer is no-op; left unapplied (ipeak/gain active)\n",
-			 vmax);
+			 "ACF monitor VMAX=0x%08x %s\n", vmax,
+			 send ? "forwarded to q6apm SP_RX setParam path" :
+				"left log-only (q6apm VMAX sink absent)");
 		amp->mon_vmax_logged = true;
 	}
 }
@@ -282,8 +294,13 @@ static void aw88461_monitor_work(struct work_struct *work)
 		}
 	}
 
-	if (r.vmax != AWM_VMAX_NONE && r.vmax != 0)
-		aw88461_dsp_write_vmax(amp, r.vmax);
+	if (r.vmax != AWM_VMAX_NONE &&
+	    (!amp->last_vmax_valid || amp->last_vmax != r.vmax)) {
+		if (r.vmax != 0 || amp->last_vmax_valid)
+			aw88461_dsp_write_vmax(amp, r.vmax);
+		amp->last_vmax = r.vmax;
+		amp->last_vmax_valid = true;
+	}
 
 reschedule:
 	if (READ_ONCE(amp->mon_running))

@@ -13,9 +13,13 @@ until guarded hardware verification passes.
 - `sound/soc/codecs/aw88461.c`: fixed 1023/raw 0xc016 playback with the
   factory ACF temperature/VBAT monitor. The monitor applies `ipeak` and
   `profile + max(1023 - volume, monitor_gain)` gain floor, matching the
-  stock kernel monitor; there is no fixed-767 fallback. VMAX is logged only
-  because the stock kernel VMAX builder is a no-op (userspace PAL owns the
-  SP_RX VMAX path). Stop/fault still hard-mute hardware.
+  stock kernel monitor; there is no fixed-767 fallback. VMAX is forwarded
+  asynchronously to q6apm's `tb522fu_sp_vmax` sink when present; q6apm uses
+  the stock PAL six-channel SP_RX setParam framing (outer
+  `0x10013d2a/2b/37`, inner VMAX `0x10013d17/18`). If the q6apm sink is
+  absent, VMAX remains log-only. Factory CALI_RE is sent at start; dynamic
+  per-unit F0/Te/R0 calibration remains outside this kernel path.
+  Stop/fault still hard-mute hardware.
 - `sound/soc/qcom/sc8280xp.c`: allow the `SECONDARY_TDM_TX_0` backend to
   negotiate the same 8-channel/32-bit format as `SECONDARY_TDM_RX_0`.
 
