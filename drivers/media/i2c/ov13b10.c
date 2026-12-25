@@ -22,11 +22,13 @@
  * up in GRBG phase (upstream driver behaviour); shifting the readout window
  * down by one row yields BGGR while keeping the other control semantics.
  * That matches the IFE980 FD frontend profile (which assumes BGGR input).
+ * Opt-in: keep GRBG by default so mainline/Braun RDI behavior is unchanged;
+ * load with ov13b10.y900_bggr=1 together with qcom_camss.ife980_fd=1.
  */
-static bool y900_bggr = true;
+static bool y900_bggr;
 module_param(y900_bggr, bool, 0444);
 MODULE_PARM_DESC(y900_bggr,
-		 "Expose the OV13B10 as SBGGR10 by shifting the readout window one row");
+		 "Expose the OV13B10 as SBGGR10 by shifting the readout window one row (opt-in; default off)");
 
 static u32 ov13b10_mbus_code(void)
 {
