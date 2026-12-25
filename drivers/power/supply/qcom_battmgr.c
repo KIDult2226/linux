@@ -702,6 +702,151 @@ static ssize_t lenovo_charge_control_en_store(struct device *dev,
 }
 static DEVICE_ATTR_ADMIN_RW(lenovo_charge_control_en);
 
+/*
+ * Stock qti_battery_charger also exposes the Lenovo charger policy knobs
+ * through battery class attributes: battery_maintenance(10),
+ * battery_maintenance20(11) and recharge_setting(16).  Expose them root-only
+ * with the same BATTMGR_LENOVO_PROPERTY_SET opcode and a readback check so
+ * the ADSP Lenovo charge/ICM policy can be tested without loading stock
+ * Android userspace.  Keep charger_fv/iterm/protection out of this narrow
+ * diagnostic interface; they affect limits directly.
+ */
+static int lenovo_write_prop_checked(struct qcom_battmgr *battmgr, u32 property,
+				     u32 value)
+{
+	u32 readback;
+	int ret;
+
+	ret = qcom_battmgr_lenovo_request(battmgr, BATTMGR_LENOVO_PROPERTY_SET,
+					  property, value);
+	if (ret)
+		return ret;
+
+	ret = lenovo_get_prop(battmgr, BATTMGR_LENOVO_PROPERTY_GET, property,
+			      &readback);
+	if (ret)
+		return ret;
+	return readback == value ? 0 : -EIO;
+}
+
+static ssize_t lenovo_bool_setting_show(struct device *dev, char *buf, u32 property)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = lenovo_get_prop(battmgr, BATTMGR_LENOVO_PROPERTY_GET, property, &value);
+	if (ret)
+		return ret;
+	if (value > 1)
+		return -ERANGE;
+	return sysfs_emit(buf, "%u\n", value);
+}
+
+static ssize_t lenovo_bool_setting_store(struct device *dev, const char *buf,
+					 size_t count, u32 property)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 10, &value);
+	if (ret)
+		return ret;
+	if (value > 1)
+		return -EINVAL;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = lenovo_write_prop_checked(battmgr, property, value);
+	if (ret)
+		return ret;
+	return count;
+}
+
+static ssize_t lenovo_battery_maintenance_show(struct device *dev,
+					       struct device_attribute *attr,
+					       char *buf)
+{
+	return lenovo_bool_setting_show(dev, buf, LENOVO_BATTERY_MAINTENANCE);
+}
+
+static ssize_t lenovo_battery_maintenance_store(struct device *dev,
+						struct device_attribute *attr,
+						const char *buf, size_t count)
+{
+	return lenovo_bool_setting_store(dev, buf, count,
+					 LENOVO_BATTERY_MAINTENANCE);
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_battery_maintenance);
+
+static ssize_t lenovo_battery_maintenance20_show(struct device *dev,
+						 struct device_attribute *attr,
+						 char *buf)
+{
+	return lenovo_bool_setting_show(dev, buf, LENOVO_BATTERY_MAINTENANCE20);
+}
+
+static ssize_t lenovo_battery_maintenance20_store(struct device *dev,
+						  struct device_attribute *attr,
+						  const char *buf, size_t count)
+{
+	return lenovo_bool_setting_store(dev, buf, count,
+					 LENOVO_BATTERY_MAINTENANCE20);
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_battery_maintenance20);
+
+static ssize_t lenovo_battery_recharge_show(struct device *dev,
+					    struct device_attribute *attr,
+					    char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = lenovo_get_prop(battmgr, BATTMGR_LENOVO_PROPERTY_GET,
+			      LENOVO_BATTERY_RECHARGE, &value);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%u\n", value);
+}
+
+static ssize_t lenovo_battery_recharge_store(struct device *dev,
+					     struct device_attribute *attr,
+					     const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 10, &value);
+	if (ret)
+		return ret;
+	/* Stock HAL names this "recharging percent"; keep a conservative range. */
+	if (value > 100)
+		return -EINVAL;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = lenovo_write_prop_checked(battmgr, LENOVO_BATTERY_RECHARGE, value);
+	if (ret)
+		return ret;
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_battery_recharge);
+
 static ssize_t lenovo_charge_behaviour_show(struct device *dev,
 					    struct device_attribute *attr, char *buf)
 {
@@ -769,6 +914,9 @@ static struct attribute *lenovo_attrs[] = {
 	&dev_attr_lenovo_usb_identity.attr,
 	&dev_attr_lenovo_settings.attr,
 	&dev_attr_lenovo_charge_control_en.attr,
+	&dev_attr_lenovo_battery_maintenance.attr,
+	&dev_attr_lenovo_battery_maintenance20.attr,
+	&dev_attr_lenovo_battery_recharge.attr,
 	&dev_attr_lenovo_charge_behaviour.attr,
 	NULL,
 };
