@@ -36,6 +36,10 @@
 /* Top-level CAMSS version register */
 #define CAMSS_HW_VERSION		0x0
 
+bool camss_ife980_fd = true;
+module_param_named(ife980_fd, camss_ife980_fd, bool, 0444);
+MODULE_PARM_DESC(ife980_fd, "Expose the experimental SM8750 IFE0/1/2 FD capture paths");
+
 static const struct parent_dev_ops vfe_parent_dev_ops;
 
 static const struct camss_subdev_resources csiphy_res_8x16[] = {
@@ -4197,7 +4201,7 @@ static const struct camss_subdev_resources vfe_res_sm8750[] = {
 			.line_num = 3,
 			.has_pd = true,
 			.pd_name = "ife0",
-			.hw_ops = &vfe_ops_980,
+			.hw_ops = &vfe_ops_gen4,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -4222,7 +4226,7 @@ static const struct camss_subdev_resources vfe_res_sm8750[] = {
 			.line_num = 3,
 			.has_pd = true,
 			.pd_name = "ife1",
-			.hw_ops = &vfe_ops_980,
+			.hw_ops = &vfe_ops_gen4,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -4247,7 +4251,7 @@ static const struct camss_subdev_resources vfe_res_sm8750[] = {
 			.line_num = 3,
 			.has_pd = true,
 			.pd_name = "ife2",
-			.hw_ops = &vfe_ops_980,
+			.hw_ops = &vfe_ops_gen4,
 			.formats_rdi = &vfe_formats_rdi_845,
 			.formats_pix = &vfe_formats_pix_845
 		}
@@ -5209,7 +5213,7 @@ static int camss_link_entities(struct camss *camss)
 
 		for (i = 0; i < camss->ispif->line_num; i++)
 			for (k = 0; k < camss->res->vfe_num; k++)
-				for (j = 0; j < camss->vfe[k].res->line_num; j++) {
+				for (j = 0; j < camss->vfe[k].line_num; j++) {
 					struct v4l2_subdev *ispif = &camss->ispif->line[i].subdev;
 					struct v4l2_subdev *vfe = &camss->vfe[k].line[j].subdev;
 
@@ -5228,12 +5232,20 @@ static int camss_link_entities(struct camss *camss)
 	} else {
 		for (i = 0; i < camss->res->csid_num; i++)
 			for (k = 0; k < camss->res->vfe_num; k++)
-				for (j = 0; j < camss->vfe[k].res->line_num; j++) {
+				for (j = 0; j < camss->vfe[k].line_num; j++) {
 					struct v4l2_subdev *csid = &camss->csid[i].subdev;
 					struct v4l2_subdev *vfe = &camss->vfe[k].line[j].subdev;
+					int source_pad = MSM_CSID_PAD_FIRST_SRC + j;
+
+					if (camss_ife980_fd && camss->res->version == CAMSS_8750 &&
+					    !vfe_is_lite(&camss->vfe[k]) && j == VFE_LINE_PIX) {
+						if (i != k)
+							continue;
+						source_pad = MSM_CSID_PAD_IPP;
+					}
 
 					ret = media_create_pad_link(&csid->entity,
-								    MSM_CSID_PAD_FIRST_SRC + j,
+								    source_pad,
 								    &vfe->entity,
 								    MSM_VFE_PAD_SINK,
 								    0);
@@ -5282,6 +5294,14 @@ void camss_buf_done(struct camss *camss, int hw_id, int port_id)
 
 		vfe->res->hw_ops->vfe_buf_done(vfe, port_id);
 	}
+}
+
+bool camss_vfe_fd_sof(struct camss *camss, int hw_id)
+{
+	if (hw_id < camss->res->vfe_num)
+		return vfe980_fd_apply_pending_iq(&camss->vfe[hw_id]);
+
+	return false;
 }
 
 /*

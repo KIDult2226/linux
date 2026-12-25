@@ -22,7 +22,7 @@
 #define CAMSS_FRAME_MAX_WIDTH		8191
 #define CAMSS_FRAME_MIN_HEIGHT		1
 #define CAMSS_FRAME_MAX_HEIGHT_RDI	8191
-#define CAMSS_FRAME_MAX_HEIGHT_PIX	4096
+#define CAMSS_FRAME_MAX_HEIGHT_PIX	8192
 
 /* -----------------------------------------------------------------------------
  * Helper functions
@@ -154,24 +154,55 @@ static int video_buf_init(struct vb2_buffer *vb)
 						   vb);
 	const struct v4l2_pix_format_mplane *format =
 						&video->active_fmt.fmt.pix_mp;
-	struct sg_table *sgt;
+	bool fd_buf = video->camss->res->version == CAMSS_8750 &&
+		      video->line_based;
 	unsigned int i;
 
 	for (i = 0; i < format->num_planes; i++) {
-		sgt = vb2_dma_sg_plane_desc(vb, i);
+		struct sg_table *sgt = vb2_dma_sg_plane_desc(vb, i);
+
 		if (!sgt)
 			return -EFAULT;
 
-		buffer->addr[i] = sg_dma_address(sgt->sgl);
+		if (fd_buf) {
+			struct scatterlist *sg;
+			dma_addr_t end;
+			size_t remaining = format->plane_fmt[i].sizeimage;
+			unsigned int j;
+
+			if (!sgt->nents || !remaining)
+				return -EFAULT;
+			buffer->addr[i] = sg_dma_address(sgt->sgl);
+			end = buffer->addr[i];
+			for_each_sgtable_dma_sg(sgt, sg, j) {
+				size_t length = sg_dma_len(sg);
+
+				if (sg_dma_address(sg) != end || !length)
+					break;
+				if (length >= remaining) {
+					remaining = 0;
+					break;
+				}
+				remaining -= length;
+				end += length;
+			}
+			if (remaining || !IS_ALIGNED(buffer->addr[i], 256))
+				return -EINVAL;
+		} else {
+			buffer->addr[i] = sg_dma_address(sgt->sgl);
+		}
 	}
 
 	if (format->pixelformat == V4L2_PIX_FMT_NV12 ||
 			format->pixelformat == V4L2_PIX_FMT_NV21 ||
 			format->pixelformat == V4L2_PIX_FMT_NV16 ||
-			format->pixelformat == V4L2_PIX_FMT_NV61)
+			format->pixelformat == V4L2_PIX_FMT_NV61) {
 		buffer->addr[1] = buffer->addr[0] +
 				format->plane_fmt[0].bytesperline *
 				format->height;
+		if (fd_buf && !IS_ALIGNED(buffer->addr[1], 256))
+			return -EINVAL;
+	}
 
 	return 0;
 }

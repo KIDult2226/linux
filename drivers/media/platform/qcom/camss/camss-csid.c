@@ -777,7 +777,7 @@ static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 			return -ENOLINK;
 	}
 
-	if (csid->phy.need_vc_update) {
+	if (csid->ipp_linked || csid->phy.need_vc_update) {
 		csid->res->hw_ops->configure_stream(csid, enable);
 		csid->phy.need_vc_update = false;
 	}
@@ -986,6 +986,15 @@ static int csid_get_format(struct v4l2_subdev *sd,
  *
  * Return -EINVAL or zero on success
  */
+static unsigned int csid_num_pads(struct csid_device *csid)
+{
+	if (camss_ife980_fd && csid->camss->res->version == CAMSS_8750 &&
+	    !csid_is_lite(csid))
+		return MSM_CSID_MAX_PADS;
+
+	return MSM_CSID_PADS_NUM;
+}
+
 static int csid_set_format(struct v4l2_subdev *sd,
 			   const struct v4l2_subdev_client_info *ci,
 			   struct v4l2_subdev_state *sd_state,
@@ -1004,7 +1013,7 @@ static int csid_set_format(struct v4l2_subdev *sd,
 
 	/* Propagate the format from sink to source pads */
 	if (fmt->pad == MSM_CSID_PAD_SINK) {
-		for (i = MSM_CSID_PAD_FIRST_SRC; i < MSM_CSID_PADS_NUM; ++i) {
+		for (i = MSM_CSID_PAD_FIRST_SRC; i < csid_num_pads(csid); ++i) {
 			format = __csid_get_format(csid, sd_state, i, fmt->which);
 
 			*format = fmt->format;
@@ -1299,6 +1308,16 @@ static int csid_link_setup(struct media_entity *entity,
 		struct csid_device *csid = v4l2_get_subdevdata(sd);
 		struct device *dev = csid->camss->dev;
 
+		if (local->index == MSM_CSID_PAD_IPP) {
+			if ((flags & MEDIA_LNK_FL_ENABLED) && csid->phy.en_vc)
+				return -EBUSY;
+			csid->ipp_linked = flags & MEDIA_LNK_FL_ENABLED;
+			return 0;
+		}
+
+		if ((flags & MEDIA_LNK_FL_ENABLED) && csid->ipp_linked)
+			return -EBUSY;
+
 		if (flags & MEDIA_LNK_FL_ENABLED)
 			csid->phy.en_vc |= BIT(local->index - 1);
 		else
@@ -1398,12 +1417,12 @@ int msm_csid_register_entity(struct csid_device *csid,
 	}
 
 	pads[MSM_CSID_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
-	for (i = MSM_CSID_PAD_FIRST_SRC; i < MSM_CSID_PADS_NUM; ++i)
+	for (i = MSM_CSID_PAD_FIRST_SRC; i < csid_num_pads(csid); ++i)
 		pads[i].flags = MEDIA_PAD_FL_SOURCE;
 
 	sd->entity.function = MEDIA_ENT_F_PROC_VIDEO_PIXEL_FORMATTER;
 	sd->entity.ops = &csid_media_ops;
-	ret = media_entity_pads_init(&sd->entity, MSM_CSID_PADS_NUM, pads);
+	ret = media_entity_pads_init(&sd->entity, csid_num_pads(csid), pads);
 	if (ret < 0) {
 		dev_err(dev, "Failed to init media entity: %d\n", ret);
 		goto free_ctrl;
