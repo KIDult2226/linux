@@ -909,6 +909,178 @@ static ssize_t lenovo_charge_behaviour_store(struct device *dev,
 }
 static DEVICE_ATTR_ADMIN_RW(lenovo_charge_behaviour);
 
+/*
+ * Stock qti_battery_charger exposes charging_enable (property 9) with
+ * 1 = charging enabled / 0 = battery hold, and a read-only input_suspend
+ * (property 6) precondition.  Keep the stock semantics here while reusing
+ * lenovo_inhibit/lenovo_release so the hold watchdog and ownership checks
+ * remain active.
+ */
+static ssize_t lenovo_charging_enable_show(struct device *dev,
+					   struct device_attribute *attr,
+					   char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 enabled;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	ret = qcom_battmgr_lenovo_read(battmgr, LENOVO_CHARGING_ENABLE, &enabled);
+	if (ret)
+		return ret;
+	if (enabled > 1)
+		return -ERANGE;
+	return sysfs_emit(buf, "%u\n", enabled);
+}
+
+static ssize_t lenovo_charging_enable_store(struct device *dev,
+					    struct device_attribute *attr,
+					    const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	bool enable;
+	u32 enabled;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	if (enable) {
+		if (battmgr->hold_owned) {
+			ret = lenovo_release(battmgr);
+		} else {
+			ret = qcom_battmgr_lenovo_read(battmgr,
+						       LENOVO_CHARGING_ENABLE, &enabled);
+			if (!ret && enabled != 1)
+				ret = -EPERM;
+		}
+	} else {
+		ret = lenovo_inhibit(battmgr);
+	}
+	if (battmgr->hold_owned)
+		mod_delayed_work(system_wq, &battmgr->hold_check, 5 * HZ);
+	if (ret)
+		return ret;
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_charging_enable);
+
+static ssize_t lenovo_input_suspend_show(struct device *dev,
+					 struct device_attribute *attr,
+					 char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 suspended;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	ret = qcom_battmgr_lenovo_read(battmgr, LENOVO_INPUT_SUSPEND, &suspended);
+	if (ret)
+		return ret;
+	if (suspended > 1)
+		return -ERANGE;
+	return sysfs_emit(buf, "%u\n", suspended);
+}
+static DEVICE_ATTR_ADMIN_RO(lenovo_input_suspend);
+
+/*
+ * Stock protection_setting/protection_setting_eu are raw six-digit values
+ * (the board default is 95100).  Keep them raw and root-only, with a
+ * readback check; charger FV/ITERM remain read-only because they directly
+ * bound the charging profile.
+ */
+static ssize_t lenovo_protection_setting_show(struct device *dev,
+					      struct device_attribute *attr,
+					      char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	ret = lenovo_get_prop(battmgr, BATTMGR_LENOVO_PROPERTY_GET,
+			      LENOVO_BATTERY_PROTECTION, &value);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%u\n", value);
+}
+
+static ssize_t lenovo_protection_setting_store(struct device *dev,
+					       struct device_attribute *attr,
+					       const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 10, &value);
+	if (ret)
+		return ret;
+	if (value > 999999)
+		return -EINVAL;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	ret = lenovo_write_prop_checked(battmgr, LENOVO_BATTERY_PROTECTION, value);
+	if (ret)
+		return ret;
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_protection_setting);
+
+static ssize_t lenovo_protection_setting_eu_show(struct device *dev,
+						 struct device_attribute *attr,
+						 char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	ret = lenovo_get_prop(battmgr, BATTMGR_LENOVO_PROPERTY_GET,
+			      LENOVO_BATTERY_PROTECTION_EU, &value);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%u\n", value);
+}
+
+static ssize_t lenovo_protection_setting_eu_store(struct device *dev,
+						  struct device_attribute *attr,
+						  const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 10, &value);
+	if (ret)
+		return ret;
+	if (value > 999999)
+		return -EINVAL;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+	ret = lenovo_write_prop_checked(battmgr, LENOVO_BATTERY_PROTECTION_EU, value);
+	if (ret)
+		return ret;
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_protection_setting_eu);
+
 static struct attribute *lenovo_attrs[] = {
 	&dev_attr_lenovo_probe.attr,
 	&dev_attr_lenovo_usb_identity.attr,
@@ -917,6 +1089,10 @@ static struct attribute *lenovo_attrs[] = {
 	&dev_attr_lenovo_battery_maintenance.attr,
 	&dev_attr_lenovo_battery_maintenance20.attr,
 	&dev_attr_lenovo_battery_recharge.attr,
+	&dev_attr_lenovo_protection_setting.attr,
+	&dev_attr_lenovo_protection_setting_eu.attr,
+	&dev_attr_lenovo_charging_enable.attr,
+	&dev_attr_lenovo_input_suspend.attr,
 	&dev_attr_lenovo_charge_behaviour.attr,
 	NULL,
 };
