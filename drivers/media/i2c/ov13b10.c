@@ -17,6 +17,23 @@
 #define OV13B10_REG_VALUE_16BIT		2
 #define OV13B10_REG_VALUE_24BIT		3
 
+/*
+ * The Y900 module is calibrated as BGGR by stock Android. The sensor powers
+ * up in GRBG phase (upstream driver behaviour); shifting the readout window
+ * down by one row yields BGGR while keeping the other control semantics.
+ * That matches the IFE980 FD frontend profile (which assumes BGGR input).
+ */
+static bool y900_bggr = true;
+module_param(y900_bggr, bool, 0444);
+MODULE_PARM_DESC(y900_bggr,
+		 "Expose the OV13B10 as SBGGR10 by shifting the readout window one row");
+
+static u32 ov13b10_mbus_code(void)
+{
+	return y900_bggr ? MEDIA_BUS_FMT_SBGGR10_1X10 :
+			   MEDIA_BUS_FMT_SGRBG10_1X10;
+}
+
 #define OV13B10_REG_MODE_SELECT		0x0100
 #define OV13B10_MODE_STANDBY		0x00
 #define OV13B10_MODE_STREAMING		0x01
@@ -851,7 +868,7 @@ static int ov13b10_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	/* Initialize try_fmt */
 	try_fmt->width = default_mode->width;
 	try_fmt->height = default_mode->height;
-	try_fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
+	try_fmt->code = ov13b10_mbus_code();
 	try_fmt->field = V4L2_FIELD_NONE;
 
 	/* No crop or compose */
@@ -1051,7 +1068,7 @@ static int ov13b10_enum_mbus_code(struct v4l2_subdev *sd,
 	if (code->index > 0)
 		return -EINVAL;
 
-	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
+	code->code = ov13b10_mbus_code();
 
 	return 0;
 }
@@ -1066,7 +1083,7 @@ static int ov13b10_enum_frame_size(struct v4l2_subdev *sd,
 	if (fse->index >= ov13b->supported_modes_num)
 		return -EINVAL;
 
-	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
+	if (fse->code != ov13b10_mbus_code())
 		return -EINVAL;
 
 	fse->min_width = supported_modes[fse->index].width;
@@ -1082,7 +1099,7 @@ static void ov13b10_update_pad_format(const struct ov13b10_mode *mode,
 {
 	fmt->format.width = mode->width;
 	fmt->format.height = mode->height;
-	fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
+	fmt->format.code = ov13b10_mbus_code();
 	fmt->format.field = V4L2_FIELD_NONE;
 }
 
@@ -1134,9 +1151,9 @@ ov13b10_set_pad_format(struct v4l2_subdev *sd,
 
 	mutex_lock(&ov13b->mutex);
 
-	/* Only one raw bayer(GRBG) order is supported */
-	if (fmt->format.code != MEDIA_BUS_FMT_SGRBG10_1X10)
-		fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
+	/* Only one raw Bayer order (BGGR on Y900, GRBG otherwise). */
+	if (fmt->format.code != ov13b10_mbus_code())
+		fmt->format.code = ov13b10_mbus_code();
 
 	mode = v4l2_find_nearest_size(supported_modes,
 				      ov13b->supported_modes_num,
@@ -1274,6 +1291,19 @@ static int ov13b10_start_streaming(struct ov13b10 *ov13b)
 	ret =  __v4l2_ctrl_handler_setup(ov13b->sd.ctrl_handler);
 	if (ret)
 		return ret;
+
+	if (y900_bggr) {
+		u32 offset;
+
+		ret = ov13b10_read_reg(ov13b, OV13B10_REG_V_WIN_OFFSET,
+				       OV13B10_REG_VALUE_08BIT, &offset);
+		if (ret)
+			return ret;
+		ret = ov13b10_write_reg(ov13b, OV13B10_REG_V_WIN_OFFSET,
+					OV13B10_REG_VALUE_08BIT, offset + 1);
+		if (ret)
+			return ret;
+	}
 
 	return ov13b10_write_reg(ov13b, OV13B10_REG_MODE_SELECT,
 				 OV13B10_REG_VALUE_08BIT,
