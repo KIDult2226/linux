@@ -283,10 +283,21 @@ const struct camss_formats vfe_formats_pix_845 = {
 	.formats = formats_rdi_845
 };
 
+static bool vfe_line_is_980_fd(struct vfe_line *line)
+{
+	struct vfe_device *vfe = to_vfe(line);
+
+	return line->id == VFE_LINE_PIX &&
+		vfe->camss->res->version == CAMSS_8750 && !vfe_is_lite(vfe);
+}
+
 static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 			    unsigned int index, u32 src_req_code)
 {
 	struct vfe_device *vfe = to_vfe(line);
+
+	if (vfe_line_is_980_fd(line))
+		return index ? 0 : MEDIA_BUS_FMT_YUYV8_1_5X8;
 
 	switch (vfe->camss->res->version) {
 	case CAMSS_8x16:
@@ -716,7 +727,7 @@ static void vfe_init_outputs(struct vfe_device *vfe)
 {
 	int i;
 
-	for (i = 0; i < vfe->res->line_num; i++) {
+	for (i = 0; i < vfe->line_num; i++) {
 		struct vfe_output *output = &vfe->line[i].output;
 
 		output->state = VFE_OUTPUT_OFF;
@@ -942,6 +953,23 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 	return false;
 }
 
+static u32 vfe_line_clock_rate(struct vfe_line *line, struct camss_clock *clock,
+			       u64 pixel_rate)
+{
+	u8 bpp;
+
+	if (line->id == VFE_LINE_PIX) {
+		if (vfe_line_is_980_fd(line) && !strcmp(clock->name, "camnoc_rt_axi"))
+			/* Bound NV12 traffic by using the full input pixel rate. */
+			return DIV_ROUND_UP_ULL(pixel_rate * 12, 64);
+		return pixel_rate;
+	}
+
+	bpp = camss_format_get_bpp(line->formats, line->nformats,
+				  line->fmt[MSM_VFE_PAD_SINK].code);
+	return pixel_rate * bpp / 64;
+}
+
 /*
  * vfe_set_clock_rates - Calculate and set clock rates on VFE module
  * @vfe: VFE device
@@ -955,7 +983,7 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 	int i, j;
 	int ret;
 
-	for (i = VFE_LINE_RDI0; i < vfe->res->line_num; i++) {
+	for (i = VFE_LINE_RDI0; i < vfe->line_num; i++) {
 		ret = camss_get_pixel_clock(&vfe->line[i].subdev.entity,
 					    &pixel_clock[i]);
 		if (ret)
@@ -969,23 +997,11 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 			u64 min_rate = 0;
 			long rate;
 
-			for (j = VFE_LINE_RDI0; j < vfe->res->line_num; j++) {
-				u32 tmp;
-				u8 bpp;
+			for (j = VFE_LINE_RDI0; j < vfe->line_num; j++) {
+				u64 rate = vfe_line_clock_rate(&vfe->line[j], clock,
+							       pixel_clock[j]);
 
-				if (j == VFE_LINE_PIX) {
-					tmp = pixel_clock[j];
-				} else {
-					struct vfe_line *l = &vfe->line[j];
-
-					bpp = camss_format_get_bpp(l->formats,
-								   l->nformats,
-								   l->fmt[MSM_VFE_PAD_SINK].code);
-					tmp = pixel_clock[j] * bpp / 64;
-				}
-
-				if (min_rate < tmp)
-					min_rate = tmp;
+				min_rate = max(min_rate, rate);
 			}
 
 			camss_add_clock_margin(&min_rate);
@@ -1036,7 +1052,7 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 	int i, j;
 	int ret;
 
-	for (i = VFE_LINE_RDI0; i < vfe->res->line_num; i++) {
+	for (i = VFE_LINE_RDI0; i < vfe->line_num; i++) {
 		ret = camss_get_pixel_clock(&vfe->line[i].subdev.entity,
 					    &pixel_clock[i]);
 		if (ret)
@@ -1050,23 +1066,11 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 			u64 min_rate = 0;
 			unsigned long rate;
 
-			for (j = VFE_LINE_RDI0; j < vfe->res->line_num; j++) {
-				u32 tmp;
-				u8 bpp;
+			for (j = VFE_LINE_RDI0; j < vfe->line_num; j++) {
+				u64 rate = vfe_line_clock_rate(&vfe->line[j], clock,
+							       pixel_clock[j]);
 
-				if (j == VFE_LINE_PIX) {
-					tmp = pixel_clock[j];
-				} else {
-					struct vfe_line *l = &vfe->line[j];
-
-					bpp = camss_format_get_bpp(l->formats,
-								   l->nformats,
-								   l->fmt[MSM_VFE_PAD_SINK].code);
-					tmp = pixel_clock[j] * bpp / 64;
-				}
-
-				if (min_rate < tmp)
-					min_rate = tmp;
+				min_rate = max(min_rate, rate);
 			}
 
 			camss_add_clock_margin(&min_rate);
@@ -1343,6 +1347,34 @@ static void vfe_try_format(struct vfe_line *line,
 	unsigned int i;
 	u32 code;
 
+	if (vfe_line_is_980_fd(line)) {
+		if (pad == MSM_VFE_PAD_SINK) {
+			if (fmt->code != MEDIA_BUS_FMT_SRGGB10_1X10)
+				fmt->code = MEDIA_BUS_FMT_SBGGR10_1X10;
+			fmt->width = clamp_t(u32, fmt->width,
+					     VFE980_FD_MIN_WIDTH + 4, 8190) & ~1U;
+			fmt->height = clamp_t(u32, fmt->height,
+					      VFE980_FD_MIN_HEIGHT, 8190) & ~1U;
+		} else {
+			struct v4l2_mbus_framefmt *sink_fmt =
+				__vfe_get_format(line, sd_state, MSM_VFE_PAD_SINK,
+						 which);
+			u32 max_w = sink_fmt->width > VFE980_FD_MIN_WIDTH + 4 ?
+				    (sink_fmt->width - 4) & ~1U : VFE980_FD_MIN_WIDTH;
+			u32 max_h = sink_fmt->height >= VFE980_FD_MIN_HEIGHT ?
+				    sink_fmt->height & ~7U : VFE980_FD_MIN_HEIGHT;
+
+			fmt->code = MEDIA_BUS_FMT_YUYV8_1_5X8;
+			fmt->width = clamp_t(u32, fmt->width,
+					     VFE980_FD_MIN_WIDTH, max_w) & ~1U;
+			fmt->height = clamp_t(u32, fmt->height,
+					      VFE980_FD_MIN_HEIGHT, max_h) & ~7U;
+		}
+		fmt->field = V4L2_FIELD_NONE;
+		fmt->colorspace = V4L2_COLORSPACE_SRGB;
+		return;
+	}
+
 	switch (pad) {
 	case MSM_VFE_PAD_SINK:
 		/* Set format on sink pad */
@@ -1484,6 +1516,16 @@ static int vfe_enum_mbus_code(struct v4l2_subdev *sd,
 	struct vfe_line *line = v4l2_get_subdevdata(sd);
 
 	if (code->pad == MSM_VFE_PAD_SINK) {
+		if (vfe_line_is_980_fd(line)) {
+			if (code->index == 0)
+				code->code = MEDIA_BUS_FMT_SBGGR10_1X10;
+			else if (code->index == 1)
+				code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+			else
+				return -EINVAL;
+			return 0;
+		}
+
 		if (code->index >= line->nformats)
 			return -EINVAL;
 
@@ -1605,7 +1647,7 @@ static int vfe_set_format(struct v4l2_subdev *sd,
 		vfe_try_format(line, sd_state, MSM_VFE_PAD_SRC, format,
 			       fmt->which);
 
-		if (line->id != VFE_LINE_PIX)
+		if (line->id != VFE_LINE_PIX || vfe_line_is_980_fd(line))
 			return 0;
 
 		/* Reset sink pad compose selection */
@@ -1640,7 +1682,7 @@ static int vfe_get_selection(struct v4l2_subdev *sd,
 	struct v4l2_rect *rect;
 	int ret;
 
-	if (line->id != VFE_LINE_PIX)
+	if (line->id != VFE_LINE_PIX || vfe_line_is_980_fd(line))
 		return -EINVAL;
 
 	if (sel->pad == MSM_VFE_PAD_SINK)
@@ -1710,7 +1752,7 @@ static int vfe_set_selection(struct v4l2_subdev *sd,
 	struct v4l2_rect *rect;
 	int ret;
 
-	if (line->id != VFE_LINE_PIX)
+	if (line->id != VFE_LINE_PIX || vfe_line_is_980_fd(line))
 		return -EINVAL;
 
 	if (sel->target == V4L2_SEL_TGT_COMPOSE &&
@@ -1912,9 +1954,15 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 
 	vfe->camss = camss;
 	vfe->id = id;
+	vfe->line_num = vfe->res->line_num;
+	if (camss_ife980_fd && camss->res->version == CAMSS_8750 &&
+	    !vfe_is_lite(vfe)) {
+		vfe->line_num = VFE_LINE_PIX + 1;
+		vfe980_fd_iq_init(vfe);
+	}
 	vfe->reg_update = 0;
 
-	for (i = VFE_LINE_RDI0; i < vfe->res->line_num; i++) {
+	for (i = VFE_LINE_RDI0; i < vfe->line_num; i++) {
 		struct vfe_line *l = &vfe->line[i];
 
 		l->video_out.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
@@ -1923,7 +1971,11 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		init_completion(&l->output.sof);
 		init_completion(&l->output.reg_update);
 
-		if (i == VFE_LINE_PIX) {
+		if (vfe_line_is_980_fd(l)) {
+			/* Reuse the first format entry: one contiguous NV12 buffer. */
+			l->nformats = 1;
+			l->formats = formats_pix_8x16;
+		} else if (i == VFE_LINE_PIX) {
 			l->nformats = res->vfe.formats_pix->nformats;
 			l->formats = res->vfe.formats_pix->formats;
 		} else {
@@ -2069,7 +2121,7 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 	int ret;
 	int i;
 
-	for (i = 0; i < vfe->res->line_num; i++) {
+	for (i = 0; i < vfe->line_num; i++) {
 		char name[32];
 
 		sd = &vfe->line[i].subdev;
@@ -2087,6 +2139,14 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 				 MSM_VFE_NAME, vfe->id, "rdi", i);
 
 		v4l2_set_subdevdata(sd, &vfe->line[i]);
+
+		if (vfe_line_is_980_fd(&vfe->line[i])) {
+			ret = vfe980_fd_init_ctrls(&vfe->line[i]);
+			if (ret < 0) {
+				dev_err(dev, "Failed to init FD IQ controls: %d\n", ret);
+				goto error_init;
+			}
+		}
 
 		ret = vfe_init_formats(sd, NULL);
 		if (ret < 0) {
@@ -2113,7 +2173,14 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 		}
 
 		video_out->ops = &vfe->video_ops;
-		if (i == VFE_LINE_PIX) {
+		if (vfe_line_is_980_fd(&vfe->line[i])) {
+			/*
+			 * 64-byte stride with 8-line height alignment ensures both Y
+			 * and UV plane sizes are 256-byte aligned for WM7/WM8.
+			 */
+			video_out->bpl_alignment = 64;
+			video_out->line_based = 1;
+		} else if (i == VFE_LINE_PIX) {
 			video_out->bpl_alignment = vfe_bpl_align_pix(vfe);
 			video_out->line_based = 1;
 		} else {
@@ -2157,12 +2224,16 @@ error_reg_subdev:
 	media_entity_cleanup(&sd->entity);
 
 error_init:
+	if (vfe_line_is_980_fd(&vfe->line[i]))
+		vfe980_fd_free_ctrls(&vfe->line[i]);
 	for (i--; i >= 0; i--) {
 		sd = &vfe->line[i].subdev;
 		video_out = &vfe->line[i].video_out;
 
 		msm_video_unregister(video_out);
 		v4l2_device_unregister_subdev(sd);
+		if (vfe_line_is_980_fd(&vfe->line[i]))
+			vfe980_fd_free_ctrls(&vfe->line[i]);
 		media_entity_cleanup(&sd->entity);
 	}
 
@@ -2180,12 +2251,14 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 	mutex_destroy(&vfe->power_lock);
 	mutex_destroy(&vfe->stream_lock);
 
-	for (i = 0; i < vfe->res->line_num; i++) {
+	for (i = 0; i < vfe->line_num; i++) {
 		struct v4l2_subdev *sd = &vfe->line[i].subdev;
 		struct camss_video *video_out = &vfe->line[i].video_out;
 
 		msm_video_unregister(video_out);
 		v4l2_device_unregister_subdev(sd);
+		if (vfe_line_is_980_fd(&vfe->line[i]))
+			vfe980_fd_free_ctrls(&vfe->line[i]);
 		media_entity_cleanup(&sd->entity);
 	}
 }

@@ -14,6 +14,7 @@
 #include <linux/spinlock_types.h>
 #include <media/media-entity.h>
 #include <media/v4l2-device.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-subdev.h>
 
 #include "camss-video.h"
@@ -86,6 +87,7 @@ struct vfe_output {
 struct vfe_line {
 	enum vfe_line_id id;
 	struct v4l2_subdev subdev;
+	struct v4l2_ctrl_handler ctrls;
 	struct media_pad pads[MSM_VFE_PADS_NUM];
 	struct v4l2_mbus_framefmt fmt[MSM_VFE_PADS_NUM];
 	struct v4l2_rect compose;
@@ -97,6 +99,75 @@ struct vfe_line {
 };
 
 struct vfe_device;
+
+#define VFE980_FD_MIN_WIDTH 64
+#define VFE980_FD_MIN_HEIGHT 48
+#define VFE980_FD_CC131_WORDS 10
+#define VFE980_FD_WB141_WORDS 3
+#define VFE980_FD_WB141_GAIN_UNITY 0x0400
+#define VFE980_FD_WB141_GAIN_MAX 0x7fff
+#define VFE980_FD_GLUT_ENTRIES 64
+#define VFE980_FD_CST120_WORDS 18
+#define VFE980_FD_LSC_MESH_W 17
+#define VFE980_FD_LSC_MESH_H 13
+#define VFE980_FD_LSC_MESH_NODES (VFE980_FD_LSC_MESH_W * VFE980_FD_LSC_MESH_H)
+#define VFE980_FD_LSC_CHANNELS 4
+#define VFE980_FD_LSC_GAIN_UNITY 0x0400
+#define VFE980_FD_LSC_GAIN_MAX 0x3fff
+#define VFE980_FD_AE_BG_GRID_W 16
+#define VFE980_FD_AE_BG_GRID_H 16
+#define VFE980_FD_AE_BG_CELLS (VFE980_FD_AE_BG_GRID_W * VFE980_FD_AE_BG_GRID_H)
+#define VFE980_FD_AE_BG_CELL_WORDS 20
+#define VFE980_FD_AE_BG_WORDS (VFE980_FD_AE_BG_CELLS * VFE980_FD_AE_BG_CELL_WORDS)
+#define VFE980_FD_AE_BG_BUF_SIZE (VFE980_FD_AE_BG_WORDS * sizeof(u32))
+#define VFE980_FD_CAF_GRID_W 4
+#define VFE980_FD_CAF_GRID_H 3
+#define VFE980_FD_CAF_CELLS (VFE980_FD_CAF_GRID_W * VFE980_FD_CAF_GRID_H)
+#define VFE980_FD_CAF_CELL_WORDS 24
+#define VFE980_FD_CAF_WORDS (VFE980_FD_CAF_CELLS * VFE980_FD_CAF_CELL_WORDS)
+#define VFE980_FD_CAF_BUF_SIZE (VFE980_FD_CAF_WORDS * sizeof(u32))
+#define VFE980_FD_CAF_DMA_SIZE		0x12000
+
+#define VFE980_FD_DIRTY_CC131		BIT(0)
+#define VFE980_FD_DIRTY_GLUT_LUT	BIT(1)
+#define VFE980_FD_DIRTY_GLUT_EN		BIT(2)
+#define VFE980_FD_DIRTY_CST120		BIT(3)
+#define VFE980_FD_DIRTY_LSC_MESH	BIT(4)
+#define VFE980_FD_DIRTY_LSC_EN		BIT(5)
+#define VFE980_FD_DIRTY_ABF		BIT(6)
+#define VFE980_FD_DIRTY_WB141		BIT(7)
+#define VFE980_FD_DIRTY_ALL		(VFE980_FD_DIRTY_CC131 | \
+					 VFE980_FD_DIRTY_GLUT_LUT | \
+					 VFE980_FD_DIRTY_GLUT_EN | \
+					 VFE980_FD_DIRTY_CST120 | \
+					 VFE980_FD_DIRTY_LSC_MESH | \
+					 VFE980_FD_DIRTY_LSC_EN | \
+					 VFE980_FD_DIRTY_ABF | \
+					 VFE980_FD_DIRTY_WB141)
+
+struct vfe980_fd_iq {
+	spinlock_t lock;
+	u32 dirty;
+	bool glut_enable;
+	bool lsc_enable;
+	bool swap_rb;
+	u8 glut_bank;
+	u8 lsc_bank;
+	u8 abf_bank;
+	u32 abf_strength;
+	u32 lsc_module_cfg;
+	u32 wb141[VFE980_FD_WB141_WORDS];
+	u32 cc131[VFE980_FD_CC131_WORDS];
+	u32 glut[3][VFE980_FD_GLUT_ENTRIES];
+	u32 cst120[VFE980_FD_CST120_WORDS];
+	u16 lsc_mesh[VFE980_FD_LSC_CHANNELS][VFE980_FD_LSC_MESH_NODES];
+	u32 *ae_bg_cpu;
+	dma_addr_t ae_bg_dma;
+	u32 *ae_bg_snapshot;
+	u32 *caf_cpu;
+	dma_addr_t caf_dma;
+	u32 *caf_snapshot;
+};
 
 struct vfe_hw_ops {
 	void (*addr_update)(struct vfe_device *vfe, enum vfe_line_id line_id);
@@ -149,6 +220,8 @@ struct vfe_subdev_resources {
 struct vfe_device {
 	struct camss *camss;
 	u8 id;
+	u8 line_num;
+	struct clk_bulk_data fd_clocks[3];
 	void __iomem *base;
 	void __iomem *vbif_base;
 	u32 irq;
@@ -172,6 +245,7 @@ struct vfe_device {
 	struct camss_video_ops video_ops;
 	struct device *genpd;
 	struct device_link *genpd_link;
+	struct vfe980_fd_iq fd_iq;
 };
 
 struct camss_subdev_resources;
@@ -253,6 +327,14 @@ extern const struct vfe_hw_ops vfe_ops_480;
 extern const struct vfe_hw_ops vfe_ops_680;
 extern const struct vfe_hw_ops vfe_ops_980;
 extern const struct vfe_hw_ops vfe_ops_gen3;
+extern const struct vfe_hw_ops vfe_ops_gen4;
+void vfe980_fd_iq_init(struct vfe_device *vfe);
+void vfe980_program_fd(struct vfe_device *vfe, u32 sink_code,
+		       unsigned int in_width, unsigned int in_height,
+		       unsigned int out_width, unsigned int out_height);
+bool vfe980_fd_apply_pending_iq(struct vfe_device *vfe);
+int vfe980_fd_init_ctrls(struct vfe_line *line);
+void vfe980_fd_free_ctrls(struct vfe_line *line);
 
 int vfe_get(struct vfe_device *vfe);
 void vfe_put(struct vfe_device *vfe);

@@ -21,6 +21,8 @@
 #define MSM_CSID_PAD_SINK 0
 #define MSM_CSID_PAD_FIRST_SRC 1
 #define MSM_CSID_PADS_NUM 5
+#define MSM_CSID_PAD_IPP MSM_CSID_PADS_NUM
+#define MSM_CSID_MAX_PADS (MSM_CSID_PADS_NUM + 1)
 
 #define MSM_CSID_PAD_SRC (MSM_CSID_PAD_FIRST_SRC)
 
@@ -158,7 +160,8 @@ struct csid_device {
 	struct camss *camss;
 	u8 id;
 	struct v4l2_subdev subdev;
-	struct media_pad pads[MSM_CSID_PADS_NUM];
+	struct media_pad pads[MSM_CSID_MAX_PADS];
+	bool ipp_linked;
 	void __iomem *base;
 	u32 irq;
 	char irq_name[30];
@@ -172,7 +175,7 @@ struct csid_device {
 	struct csid_testgen_config testgen;
 	bool tpg_linked;
 	struct csid_phy_config phy;
-	struct v4l2_mbus_framefmt fmt[MSM_CSID_PADS_NUM];
+	struct v4l2_mbus_framefmt fmt[MSM_CSID_MAX_PADS];
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *testgen_mode;
 	const struct csid_subdev_resources *res;
