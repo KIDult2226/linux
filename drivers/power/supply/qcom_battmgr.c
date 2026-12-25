@@ -6,6 +6,7 @@
  */
 #include <linux/auxiliary_bus.h>
 #include <linux/devm-helpers.h>
+#include <linux/kstrtox.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
@@ -640,6 +641,67 @@ static ssize_t lenovo_settings_show(struct device *dev,
 }
 static DEVICE_ATTR_ADMIN_RO(lenovo_settings);
 
+/*
+ * Stock qti_battery_charger exposes a charge_control_en class attribute whose
+ * store sends BATT_CHG_CTRL_EN (battery property 24) through the standard
+ * BATTMGR_BAT_PROPERTY_SET opcode.  The mainline threshold writes use
+ * BATTMGR_CHG_CTRL_LIMIT_EN, which always reports enable=1, so there is no way
+ * to undo a latched 70/80 charge limit.  Provide the same explicit property
+ * control here; only root can change it.
+ */
+static ssize_t lenovo_charge_control_en_show(struct device *dev,
+					     struct device_attribute *attr,
+					     char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = lenovo_get_prop(battmgr, BATTMGR_BAT_PROPERTY_GET,
+			      BATT_CHG_CTRL_EN, &value);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%u\n", value ? 1 : 0);
+}
+
+static ssize_t lenovo_charge_control_en_store(struct device *dev,
+					      struct device_attribute *attr,
+					      const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	bool enable;
+	u32 value;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&battmgr->lock);
+	if (battmgr->stopping)
+		return -ESHUTDOWN;
+
+	ret = qcom_battmgr_lenovo_request(battmgr, BATTMGR_BAT_PROPERTY_SET,
+					  BATT_CHG_CTRL_EN, enable);
+	if (ret)
+		return ret;
+
+	ret = lenovo_get_prop(battmgr, BATTMGR_BAT_PROPERTY_GET,
+			      BATT_CHG_CTRL_EN, &value);
+	if (ret)
+		return ret;
+	if ((value != 0) != enable)
+		return -EIO;
+
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(lenovo_charge_control_en);
+
 static ssize_t lenovo_charge_behaviour_show(struct device *dev,
 					    struct device_attribute *attr, char *buf)
 {
@@ -706,6 +768,7 @@ static struct attribute *lenovo_attrs[] = {
 	&dev_attr_lenovo_probe.attr,
 	&dev_attr_lenovo_usb_identity.attr,
 	&dev_attr_lenovo_settings.attr,
+	&dev_attr_lenovo_charge_control_en.attr,
 	&dev_attr_lenovo_charge_behaviour.attr,
 	NULL,
 };
@@ -2134,7 +2197,8 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 	}
 
 	if (battmgr->lenovo_charger && READ_ONCE(battmgr->lenovo_opcode) == opcode &&
-	    opcode == BATTMGR_BAT_PROPERTY_GET) {
+	    (opcode == BATTMGR_BAT_PROPERTY_GET ||
+	     opcode == BATTMGR_BAT_PROPERTY_SET)) {
 		qcom_battmgr_lenovo_callback(battmgr, data, len);
 		return;
 	}
