@@ -10,10 +10,12 @@ until guarded hardware verification passes.
 
 ## In-tree patches
 
-- `sound/soc/codecs/aw88461.c`: fixed 1023 playback (raw 0xc016 / att 22)
-  with shared TDM slot configuration for playback + VI capture. The old
-  767 fallback, ACF monitor derating, and six-amp speaker protection state
-  machine were removed; stop/fault still hard-mute hardware.
+- `sound/soc/codecs/aw88461.c`: fixed 1023/raw 0xc016 playback with the
+  factory ACF temperature/VBAT monitor. The monitor applies `ipeak` and
+  `profile + max(1023 - volume, monitor_gain)` gain floor, matching the
+  stock kernel monitor; there is no fixed-767 fallback. VMAX is logged only
+  because the stock kernel VMAX builder is a no-op (userspace PAL owns the
+  SP_RX VMAX path). Stop/fault still hard-mute hardware.
 - `sound/soc/qcom/sc8280xp.c`: allow the `SECONDARY_TDM_TX_0` backend to
   negotiate the same 8-channel/32-bit format as `SECONDARY_TDM_RX_0`.
 
