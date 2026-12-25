@@ -507,3 +507,76 @@
 		bias-disable;
 	};
 };
+
+/*
+ * SM8750 JPEG v420 hardware encoder (M2M /dev/video). Hardware block is SoC
+ * common, but only Y900 currently enables it; keep explicit phandles so the
+ * base FDT's numeric-phandle overlays stay stable.
+ */
+&{/} {
+	jpeg_enc: jpeg-encoder@ac25000 {
+		phandle = <0x40b>;
+		compatible = "qcom,sm8750-jenc";
+		reg = <0x0 0x0ac25000 0x0 0x1000>;
+		interrupts = <GIC_SPI 475 IRQ_TYPE_EDGE_RISING>;
+		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
+		clocks = <&gcc GCC_CAMERA_AHB_CLK>,
+			 <&gcc GCC_CAMERA_HF_AXI_CLK>,
+			 <&gcc GCC_CAMERA_SF_AXI_CLK>,
+			 <&camcc CAM_CC_CAM_TOP_AHB_CLK>,
+			 <&camcc CAM_CC_CORE_AHB_CLK>,
+			 <&camcc CAM_CC_CAM_TOP_FAST_AHB_CLK>,
+			 <&camcc CAM_CC_CAMNOC_NRT_AXI_CLK>,
+			 <&camcc CAM_CC_CAMNOC_RT_AXI_CLK>,
+			 <&camcc CAM_CC_CAMNOC_XO_CLK>,
+			 <&camcc CAM_CC_QDSS_DEBUG_XO_CLK>,
+			 <&camcc CAM_CC_JPEG_0_CLK>,
+			 <&camcc CAM_CC_JPEG_1_CLK>;
+		clock-names = "gcc_ahb",
+			      "hf_axi",
+			      "sf_axi",
+			      "top_ahb",
+			      "core_ahb",
+			      "fast_ahb",
+			      "cnoc_axi",
+			      "cnoc_rt_axi",
+			      "cnoc_xo",
+			      "qdss_xo",
+			      "jpeg",
+			      "jpeg1";
+		iommus = <&apps_smmu 0x18a0 0x0>;
+		dma-coherent;
+		operating-points-v2 = <&jpeg_opp_table>;
+		status = "okay";
+
+		jpeg_opp_table: opp-table {
+			phandle = <0x40c>;
+			compatible = "operating-points-v2";
+
+			opp-137142857 {
+				opp-hz = /bits/ 64 <200000000>,
+					 /bits/ 64 <137142857>;
+			};
+
+			opp-200000000 {
+				opp-hz = /bits/ 64 <200000000>,
+					 /bits/ 64 <200000000>;
+			};
+
+			opp-400000000 {
+				opp-hz = /bits/ 64 <300000000>,
+					 /bits/ 64 <400000000>;
+			};
+
+			opp-480000000 {
+				opp-hz = /bits/ 64 <400000000>,
+					 /bits/ 64 <480000000>;
+			};
+
+			opp-600000000 {
+				opp-hz = /bits/ 64 <400000000>,
+					 /bits/ 64 <600000000>;
+			};
+		};
+	};
+};
