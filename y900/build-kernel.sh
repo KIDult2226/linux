@@ -74,6 +74,17 @@ else
 	echo "Y900 audio: private sp-bank.bin/sp-re.bin missing at $AUDIO_INPUTS; keeping in-tree q6apm"
 fi
 
+# Y900 IPE downstream camera driver (opt-in, rebuilt with the kernel release
+# so the module vermagic always matches uname -r).  The overlay is applied only
+# at runtime by y900-ipe; normal boot behavior is unchanged.
+printf '#define CAMERA_COMPILE_TIME "%s"\n#define CAMERA_COMPILE_HOST "y900"\n#define CAMERA_CC_VERSION "clang"\n' "$(date -u +%FT%TZ)" > y900/ipe/cam_generated_h
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 \
+	M="$ROOT/y900/ipe" CAMERA_KERNEL_ROOT="$ROOT/y900/ipe" CAMERA_ARCH=qcs9100 \
+	KCFLAGS="-Wno-error=format-truncation" modules
+install -Dm644 y900/ipe/camera_qcs9100.ko "$lib/extra/camera_qcs9100.ko"
+make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/ipe/cam-ovl" modules
+install -Dm644 y900/ipe/cam-ovl/cam_ovl.ko "$lib/extra/cam_ovl.ko"
+
 if command -v depmod >/dev/null; then
 	depmod -b "$stage" -ae -F System.map "$REL"
 fi

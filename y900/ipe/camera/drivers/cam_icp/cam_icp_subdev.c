@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/of.h>
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/iommu.h>
+#include <linux/timer.h>
+#include <linux/platform_device.h>
+#include <linux/videodev2.h>
+#include <linux/of_device.h>
+#include <media/v4l2-fh.h>
+#include <media/v4l2-device.h>
+#include <media/v4l2-event.h>
+#include <media/v4l2-ioctl.h>
+#include <media/v4l2-subdev.h>
+#include <media/cam_req_mgr.h>
+#include <media/cam_defs.h>
+#include <media/cam_icp.h>
+#include "cam_req_mgr_dev.h"
+#include "cam_subdev.h"
+#include "cam_node.h"
+#include "cam_context.h"
+#include "cam_icp_context.h"
+#include "cam_hw_mgr_intf.h"
+#include "cam_icp_hw_mgr_intf.h"
+#include "cam_icp_hw_intf.h"
+#include "cam_debug_util.h"
+#include "cam_smmu_api.h"
+#include "camera_main.h"
+#include "cam_common_util.h"
+#include "cam_context_utils.h"
+#include "cam_icp_subdev.h"
+
+#define CAM_ICP_IS_DEV_IDX_INVALID(dev_idx)                   \
+({                                                            \
+	((dev_idx) < 0) || ((dev_idx) >= CAM_ICP_SUBDEV_MAX); \
+})
+
+struct cam_icp_subdev {
+	struct cam_subdev sd;
+	struct cam_node *node;
+	struct cam_context ctx[CAM_ICP_CTX_MAX];
+	struct cam_icp_context ctx_icp[CAM_ICP_CTX_MAX];
+	struct mutex icp_lock;
+	int32_t open_cnt;
+	int32_t reserved;
+};
+
+/*
+ * One camera_firmware instance per ICP device index, so the two ICP
+ * subdev instances (device_idx 0/1) do not clobber each other's
+ * FW dev/IOMMU-domain state. This is a static array, not embedded in
+ * struct cam_icp_subdev, because the ICP HW core's component bind
+ * (cam_icp_v2_component_bind) captures a pointer to it before the
+ * logical cam_icp_subdev for the same device_idx is allocated.
+ */
+static struct camera_firmware g_cam_fw[CAM_ICP_SUBDEV_MAX];
+static DEFINE_MUTEX(g_dev_lock);
+static struct cam_icp_subdev *g_icp_dev[CAM_ICP_SUBDEV_MAX];
+
+static char cam_icp_subdev_name_arr[CAM_ICP_SUBDEV_MAX][CAM_ICP_SUBDEV_NAME_LEN] = {
+	"cam-icp0",
+	"cam-icp1",
+};
+
+static const struct of_device_id cam_icp_dt_match[] = {
+	{.compatible = "qcom,cam-icp"},
+	{.compatible = "qcom,cam-icp0"},
+	{.compatible = "qcom,cam-icp1"},
+	{}
+};
+
+static int cam_icp_dev_evt_inject_cb(void *inject_args)
+{
+	struct cam_common_inject_evt_param *inject_params = inject_args;
+	struct cam_icp_subdev *icp_dev;
+	int i;
+
+	/* Event Injection currently supported for only a single instance of ICP */
+	icp_dev = g_icp_dev[0];
+
+	for (i = 0; i < CAM_ICP_CTX_MAX; i++) {
+		if (icp_dev->ctx[i].dev_hdl == inject_params->dev_hdl) {
+			cam_context_add_evt_inject(&icp_dev->ctx[i],
+				&inject_params->evt_params);
+			return 0;
+		}
+	}
+
+	CAM_ERR(CAM_ICP, "No dev hdl found %d", inject_params->dev_hdl);
+	return -ENODEV;
+}
+
+static void cam_icp_dev_iommu_fault_handler(struct cam_smmu_pf_info *pf_smmu_info)
+{
+	int i, rc;
+	struct cam_node *node = NULL;
+	struct cam_hw_dump_pf_args pf_args = {0};
+
+	if (!pf_smmu_info || !pf_smmu_info->token) {
+		CAM_ERR(CAM_ICP, "invalid token in page handler cb");
+		return;
+	}
+
+	node = (struct cam_node *)pf_smmu_info->token;
+
+	pf_args.pf_smmu_info = pf_smmu_info;
+
+	for (i = 0; i < node->ctx_size; i++) {
+		cam_context_dump_pf_info(&(node->ctx_list[i]), &pf_args);
+		if (pf_args.pf_context_info.ctx_found)
+			/* found ctx and packet of the faulted address */
+			break;
+	}
+
+	if (i == node->ctx_size) {
+		/* Faulted ctx not found. Report PF to userspace */
+		rc = cam_context_send_pf_evt(NULL, &pf_args);
+		if (rc)
+			CAM_ERR(CAM_ICP,
+				"Failed to notify PF event to userspace rc: %d", rc);
+	}
+}
+
+static void cam_icp_dev_mini_dump_cb(void *priv, void *args)
+{
+	struct cam_context *ctx = NULL;
+
+	if (!priv || !args) {
+		CAM_ERR(CAM_ICP, "Invalid params: priv: %pK args %pK", priv, args);
+		return;
+	}
+
+	ctx = (struct cam_context *)priv;
+	cam_context_mini_dump_from_hw(ctx, args);
+}
+
+static int cam_icp_subdev_open(struct v4l2_subdev *sd,
+	struct v4l2_subdev_fh *fh)
+{
+	struct cam_hw_mgr_intf *hw_mgr_intf = NULL;
+	struct cam_node *node = v4l2_get_subdevdata(sd);
+	struct cam_icp_subdev *icp_dev = NULL;
+	int rc = 0;
+
+	if (!node) {
+		CAM_ERR(CAM_ICP, "Invalid params: Node is NULL");
+		return -EINVAL;
+	}
+
+	cam_req_mgr_rwsem_read_op(CAM_SUBDEV_LOCK);
+	CAM_DBG(CAM_ICP, "Enter device open for %s[%u]",
+		sd->name, node->device_idx);
+
+	if (CAM_ICP_IS_DEV_IDX_INVALID(node->device_idx)) {
+		CAM_ERR(CAM_ICP, "Invalid device idx: %u for device: %s",
+			node->device_idx, sd->name);
+		cam_req_mgr_rwsem_read_op(CAM_SUBDEV_UNLOCK);
+		return -ENODEV;
+	}
+	icp_dev = g_icp_dev[node->device_idx];
+
+	mutex_lock(&icp_dev->icp_lock);
+	if (icp_dev->open_cnt >= 1) {
+		CAM_INFO(CAM_ICP, "device[%s] is already opened, open count: %u",
+			sd->name, icp_dev->open_cnt);
+		rc = -EALREADY;
+		goto end;
+	}
+
+	hw_mgr_intf = &node->hw_mgr_intf;
+	rc = hw_mgr_intf->hw_open(hw_mgr_intf->hw_mgr_priv, NULL);
+	if (rc < 0) {
+		CAM_ERR(CAM_ICP, "FW download failed for device [%s]", sd->name);
+		goto end;
+	}
+
+	icp_dev->open_cnt++;
+
+end:
+	mutex_unlock(&icp_dev->icp_lock);
+	cam_req_mgr_rwsem_read_op(CAM_SUBDEV_UNLOCK);
+	return rc;
+}
+
+static int cam_icp_subdev_close_internal(struct v4l2_subdev *sd,
+	struct v4l2_subdev_fh *fh)
+{
+	int rc = 0;
+	struct cam_hw_mgr_intf *hw_mgr_intf = NULL;
+	struct cam_node *node = v4l2_get_subdevdata(sd);
+	struct cam_icp_subdev *icp_dev = NULL;
+
+	if (!node) {
+		CAM_ERR(CAM_ICP, "device[%s] Invalid params: node is NULL",
+			sd->name);
+		return -EINVAL;
+	}
+
+	if (CAM_ICP_IS_DEV_IDX_INVALID(node->device_idx)) {
+		CAM_ERR(CAM_ICP, "Invalid device idx: %u for device: %s",
+			node->device_idx, node->name);
+		return -ENODEV;
+	}
+	icp_dev = g_icp_dev[node->device_idx];
+
+	mutex_lock(&icp_dev->icp_lock);
+	if (icp_dev->open_cnt <= 0) {
+		CAM_DBG(CAM_ICP, "device[%s] is already closed",
+			sd->name);
+		goto end;
+	}
+
+	icp_dev->open_cnt--;
+
+	hw_mgr_intf = &node->hw_mgr_intf;
+	if (!hw_mgr_intf) {
+		CAM_ERR(CAM_ICP, "device[%s] hw_mgr_intf is not initialized",
+			sd->name);
+		rc = -EINVAL;
+		goto end;
+	}
+
+	rc = cam_node_shutdown(node);
+	if (rc < 0) {
+		CAM_ERR(CAM_ICP, "device[%s] HW close failed",
+			sd->name);
+		goto end;
+	}
+
+end:
+	mutex_unlock(&icp_dev->icp_lock);
+	return rc;
+}
+
+static int cam_icp_subdev_close(struct v4l2_subdev *sd,
+	struct v4l2_subdev_fh *fh)
+{
+	bool crm_active = cam_req_mgr_is_open();
+
+	if (crm_active) {
+		CAM_DBG(CAM_ICP,
+			"CRM is ACTIVE, close should be from CRM for device[%s]",
+			sd->name);
+		return 0;
+	}
+
+	return cam_icp_subdev_close_internal(sd, fh);
+}
+
+const struct v4l2_subdev_internal_ops cam_icp_subdev_internal_ops = {
+	.open = cam_icp_subdev_open,
+	.close = cam_icp_subdev_close,
+};
+
+static inline int cam_icp_subdev_clean_up(uint32_t device_idx)
+{
+	kfree(g_icp_dev[device_idx]);
+	g_icp_dev[device_idx] = NULL;
+
+	return 0;
+}
+
+struct camera_firmware *cam_icp_subdev_get_fw(uint32_t device_idx)
+{
+	if (CAM_ICP_IS_DEV_IDX_INVALID(device_idx))
+		return NULL;
+
+	return &g_cam_fw[device_idx];
+}
+
+static void cam_put_domain_for_fw(struct camera_firmware *fw)
+{
+	if (!fw)
+		return;
+
+	if (fw->iommu_domain) {
+		/*
+		 * No explicit release function for iommu_get_domain_for_dev,
+		 * but if you attached a domain, detach it here.
+		 */
+		iommu_detach_device(fw->iommu_domain, fw->dev);
+		fw->iommu_domain = NULL;
+	}
+
+	if (fw->dev) {
+		of_node_put(fw->dev->of_node);
+		platform_device_unregister(to_platform_device(fw->dev));
+		fw->dev = NULL;
+	}
+
+	fw->has_el2_iommu = false;
+}
+
+static int cam_get_domain_for_fw(struct device *dev, struct camera_firmware *fw)
+{
+	struct platform_device *pdev_fw = NULL;
+	struct platform_device_info info;
+	struct device_node *np = NULL;
+	int rc = 0;
+
+	np = of_get_child_by_name(dev->of_node, "camera-firmware");
+	if (!np) {
+		CAM_INFO(CAM_ICP, "camera-firmware, not overlayed. no KVM");
+		fw->has_el2_iommu = false;
+		return 0;
+	}
+
+	fw->has_el2_iommu = true;
+	memset(&info, 0, sizeof(info));
+	info.fwnode   = &np->fwnode;
+	info.id       = PLATFORM_DEVID_AUTO;
+	info.parent   = dev;
+	info.name     = np->name;
+	info.dma_mask = DMA_BIT_MASK(32);
+
+	pdev_fw = platform_device_register_full(&info);
+	if (IS_ERR(pdev_fw)) {
+		rc = PTR_ERR(pdev_fw);
+		CAM_ERR(CAM_ICP, "platform_device_register_full failed: %d", rc);
+		goto cleanup_np;
+	}
+
+	pdev_fw->dev.of_node = np;
+
+	rc = of_dma_configure(&pdev_fw->dev, np, true);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "DMA configuration failed: %d", rc);
+		pdev_fw->dev.of_node = NULL;
+		goto unregister_pdev;
+	}
+
+	fw->dev = &pdev_fw->dev;
+
+	fw->iommu_domain = iommu_get_domain_for_dev(fw->dev);
+	if (!fw->iommu_domain) {
+		CAM_ERR(CAM_ICP, "Failed to get IOMMU domain");
+		rc = -ENOMEM;
+		goto unregister_pdev;
+	}
+
+	CAM_INFO(CAM_ICP, "KVM Enabled - fw.dev: %p, fw.iommu_domain: %p", fw->dev,
+			fw->iommu_domain);
+	return 0;
+
+unregister_pdev:
+	platform_device_unregister(pdev_fw);
+	fw->dev = NULL;
+
+cleanup_np:
+	of_node_put(np);
+	fw->has_el2_iommu = false;
+	return rc;
+}
+
+static int cam_icp_component_bind(struct device *dev,
+	struct device *master_dev, void *data)
+{
+	int rc = 0, i = 0;
+	struct cam_node *node;
+	struct cam_hw_mgr_intf hw_mgr_intf;
+	int iommu_hdl = -1;
+	struct platform_device *pdev = to_platform_device(dev);
+	struct cam_icp_subdev *icp_dev;
+	char *subdev_name;
+	uint32_t device_idx;
+
+	if (!pdev) {
+		CAM_ERR(CAM_ICP, "Invalid params: pdev is %s",
+			CAM_IS_NULL_TO_STR(pdev));
+		return -EINVAL;
+	}
+
+	rc = of_property_read_u32(dev->of_node, "cell-index", &device_idx);
+	if (rc)
+		device_idx = 0;
+
+	if (CAM_ICP_IS_DEV_IDX_INVALID(device_idx)) {
+		CAM_ERR(CAM_ICP, "Invalid device idx: %u exceeds subdev max: %u",
+			device_idx, CAM_ICP_SUBDEV_MAX);
+		return -EINVAL;
+	}
+
+	/*
+	 * For targets where only one subdevice exists, cell-index property is not listed
+	 * in the DT node, so the default name and device index are "cam-icp" and 0 respectively
+	 */
+	if (rc)
+		subdev_name = "cam-icp";
+	else
+		subdev_name = cam_icp_subdev_name_arr[device_idx];
+
+
+	mutex_lock(&g_dev_lock);
+	if (g_icp_dev[device_idx]) {
+		CAM_ERR(CAM_ICP,
+			"Invalid device index: %u for pdev: %s, ICP device for this idx is already bound",
+			device_idx, pdev->name);
+		rc = -EBADSLT;
+		mutex_unlock(&g_dev_lock);
+		goto probe_fail;
+	}
+	mutex_unlock(&g_dev_lock);
+
+	icp_dev = kzalloc(sizeof(struct cam_icp_subdev), GFP_KERNEL);
+	if (!icp_dev) {
+		CAM_ERR(CAM_ICP,
+			"Unable to allocate memory for icp device:%s size:%llu",
+			pdev->name, sizeof(struct cam_icp_subdev));
+		return -ENOMEM;
+	}
+
+	mutex_lock(&g_dev_lock);
+	g_icp_dev[device_idx] = icp_dev;
+	mutex_unlock(&g_dev_lock);
+
+	icp_dev->sd.internal_ops = &cam_icp_subdev_internal_ops;
+	icp_dev->sd.close_seq_prior = CAM_SD_CLOSE_MEDIUM_PRIORITY;
+	rc = cam_subdev_probe(&icp_dev->sd, pdev, subdev_name,
+		CAM_ICP_DEVICE_TYPE);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "device[%s] probe failed", subdev_name);
+		goto probe_fail;
+	}
+
+	node = (struct cam_node *) icp_dev->sd.token;
+	node->sd_handler = cam_icp_subdev_close_internal;
+	node->device_idx = device_idx;
+	mutex_init(&icp_dev->icp_lock);
+
+	rc = cam_icp_hw_mgr_init(pdev->dev.of_node, (uint64_t *)(&hw_mgr_intf),
+		&iommu_hdl, cam_icp_dev_mini_dump_cb, device_idx);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "device[%s] HW manager init failed: %d", subdev_name, rc);
+		goto hw_init_fail;
+	}
+
+	for (i = 0; i < CAM_ICP_CTX_MAX; i++) {
+		icp_dev->ctx_icp[i].base = &icp_dev->ctx[i];
+		rc = cam_icp_context_init(&icp_dev->ctx_icp[i],
+			&node->hw_mgr_intf, i, iommu_hdl, subdev_name);
+		if (rc) {
+			CAM_ERR(CAM_ICP, "device[%s] context init failed", subdev_name);
+			goto ctx_fail;
+		}
+	}
+
+	rc = cam_node_init(node, &hw_mgr_intf, icp_dev->ctx,
+		CAM_ICP_CTX_MAX, subdev_name);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "device[%s] node init failed", subdev_name);
+		goto ctx_fail;
+	}
+
+	rc = cam_get_domain_for_fw(dev, &g_cam_fw[device_idx]);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "device[%s] get domain for fw failed: %d", subdev_name, rc);
+		goto ctx_fail;
+	}
+
+	cam_common_register_evt_inject_cb(cam_icp_dev_evt_inject_cb,
+		CAM_COMMON_EVT_INJECT_HW_ICP);
+
+	cam_smmu_set_client_page_fault_handler(iommu_hdl,
+		cam_icp_dev_iommu_fault_handler, node);
+
+	icp_dev->open_cnt = 0;
+	rc = cam_subdev_register(&icp_dev->sd, pdev);
+	if (rc) {
+		CAM_ERR(CAM_ICP, "device[%s] subdev register failed: %d", subdev_name, rc);
+		goto fw_cleanup;
+	}
+
+	CAM_DBG(CAM_ICP, "device[%s] id: %u component bound successfully",
+		subdev_name, device_idx);
+
+	return rc;
+
+fw_cleanup:
+	cam_put_domain_for_fw(&g_cam_fw[device_idx]);
+ctx_fail:
+	for (--i; i >= 0; i--)
+		cam_icp_context_deinit(&icp_dev->ctx_icp[i]);
+	cam_icp_hw_mgr_deinit(device_idx);
+hw_init_fail:
+	cam_node_deinit(icp_dev->node);
+	cam_subdev_remove(&icp_dev->sd);
+probe_fail:
+	cam_icp_subdev_clean_up(device_idx);
+	return rc;
+}
+
+static void cam_icp_component_unbind(struct device *dev,
+	struct device *master_dev, void *data)
+{
+	int i, rc;
+	struct platform_device *pdev = to_platform_device(dev);
+	struct v4l2_subdev *sd;
+	struct cam_icp_subdev *icp_dev;
+	uint32_t device_idx;
+
+	if (!pdev) {
+		CAM_ERR(CAM_ICP, "pdev is NULL");
+		return;
+	}
+
+	sd = platform_get_drvdata(pdev);
+	if (!sd) {
+		CAM_ERR(CAM_ICP,
+			"V4l2 subdev is NULL for pdev: %s", pdev->name);
+		return;
+	}
+
+	rc = of_property_read_u32(dev->of_node, "cell-index", &device_idx);
+	if (rc)
+		device_idx = 0;
+
+	if (CAM_ICP_IS_DEV_IDX_INVALID(device_idx)) {
+		CAM_ERR(CAM_ICP, "Invalid device idx: %u exceeds subdev max: %u",
+			device_idx, CAM_ICP_SUBDEV_MAX);
+		return;
+	}
+
+	icp_dev = g_icp_dev[device_idx];
+
+	for (i = 0; i < CAM_ICP_CTX_MAX; i++)
+		cam_icp_context_deinit(&icp_dev->ctx_icp[i]);
+
+	cam_icp_hw_mgr_deinit(device_idx);
+	cam_node_deinit(icp_dev->node);
+	cam_unregister_subdev(&icp_dev->sd);
+	cam_subdev_remove(&icp_dev->sd);
+	mutex_destroy(&icp_dev->icp_lock);
+	cam_put_domain_for_fw(&g_cam_fw[device_idx]);
+	cam_icp_subdev_clean_up(device_idx);
+
+	CAM_DBG(CAM_ICP, "device[%s] component unbinded successfully", pdev->name);
+}
+
+static const struct component_ops cam_icp_component_ops = {
+	.bind = cam_icp_component_bind,
+	.unbind = cam_icp_component_unbind,
+};
+
+static int cam_icp_probe(struct platform_device *pdev)
+{
+	int rc = 0;
+
+	CAM_DBG(CAM_ICP, "%s Adding ICP component", pdev->name);
+	rc = component_add(&pdev->dev, &cam_icp_component_ops);
+	if (rc)
+		CAM_ERR(CAM_ICP, "%s failed to add component rc: %d", pdev->name, rc);
+
+	return rc;
+}
+
+static void cam_icp_remove(struct platform_device *pdev)
+{
+	component_del(&pdev->dev, &cam_icp_component_ops);
+}
+
+struct platform_driver cam_icp_driver = {
+	.probe = cam_icp_probe,
+	.remove = cam_icp_remove,
+	.driver = {
+		.name = "cam_icp",
+		.owner = THIS_MODULE,
+		.of_match_table = cam_icp_dt_match,
+		.suppress_bind_attrs = true,
+	},
+};
+
+int cam_icp_init_module(void)
+{
+	return platform_driver_register(&cam_icp_driver);
+}
+
+void cam_icp_exit_module(void)
+{
+	platform_driver_unregister(&cam_icp_driver);
+}
+
+MODULE_DESCRIPTION("MSM ICP driver");
+MODULE_LICENSE("GPL v2");
