@@ -417,6 +417,7 @@ static const struct of_device_id camera_main_dt_match[] = {
 #endif
 	{}
 };
+MODULE_DEVICE_TABLE(of, camera_main_dt_match);
 
 static struct platform_driver camera_main_driver = {
 	.probe = cam_main_probe,
