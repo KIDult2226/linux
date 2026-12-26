@@ -4263,6 +4263,24 @@ static void genpd_debug_add(struct generic_pm_domain *genpd)
 				    d, genpd, &perf_state_fops);
 }
 
+static int genpd_power_off_unused_set(void *data, u64 val)
+{
+	struct generic_pm_domain *genpd;
+
+	if (!val)
+		return 0;
+
+	pr_info("genpd: Runtime disabling unused power domains\n");
+	mutex_lock(&gpd_list_lock);
+	list_for_each_entry(genpd, &gpd_list, gpd_list_node)
+		genpd_queue_power_off_work(genpd);
+	mutex_unlock(&gpd_list_lock);
+
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(genpd_power_off_unused_fops, NULL,
+			 genpd_power_off_unused_set, "%llu\n");
+
 static int __init genpd_debug_init(void)
 {
 	struct generic_pm_domain *genpd;
@@ -4271,6 +4289,8 @@ static int __init genpd_debug_init(void)
 
 	debugfs_create_file("pm_genpd_summary", S_IRUGO, genpd_debugfs_dir,
 			    NULL, &summary_fops);
+	debugfs_create_file("power_off_unused", 0200, genpd_debugfs_dir,
+			    NULL, &genpd_power_off_unused_fops);
 
 	list_for_each_entry(genpd, &gpd_list, gpd_list_node)
 		genpd_debug_add(genpd);
