@@ -1873,9 +1873,16 @@ static const u32 disp_cc_sm8750_critical_cbcrs[] = {
 	0xc008, /* DISP_CC_MDSS_RSCC_VSYNC_CLK */
 };
 
+static void clk_sm8750_regs_configure(struct device *dev, struct regmap *regmap)
+{
+	/* Enable clock gating for MDP clocks (matches sm8450/sm8550/x1e80100/kaanapali) */
+	regmap_update_bits(regmap, DISP_CC_MISC_CMD, BIT(4), BIT(4));
+}
+
 static const struct qcom_cc_driver_data disp_cc_sm8750_driver_data = {
 	.clk_cbcrs = disp_cc_sm8750_critical_cbcrs,
 	.num_clk_cbcrs = ARRAY_SIZE(disp_cc_sm8750_critical_cbcrs),
+	.clk_regs_configure = clk_sm8750_regs_configure,
 };
 
 static const struct qcom_cc_desc disp_cc_sm8750_desc = {
@@ -1887,6 +1894,7 @@ static const struct qcom_cc_desc disp_cc_sm8750_desc = {
 	.num_resets = ARRAY_SIZE(disp_cc_sm8750_resets),
 	.gdscs = disp_cc_sm8750_gdscs,
 	.num_gdscs = ARRAY_SIZE(disp_cc_sm8750_gdscs),
+	.use_rpm = true,
 };
 
 static const struct of_device_id disp_cc_sm8750_match_table[] = {
@@ -1919,6 +1927,9 @@ static int disp_cc_sm8750_probe(struct platform_device *pdev)
 		regmap_write(regmap, 0xa000, 0x0);
 		regmap_write(regmap, 0x8000, 0x0);
 	}
+
+	/* Fail-safe default: keep power/control="on" at boot until userspace enables "auto". */
+	pm_runtime_forbid(&pdev->dev);
 
 	return qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8750_desc, regmap);
 }

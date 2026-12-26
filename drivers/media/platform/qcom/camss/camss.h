@@ -130,6 +130,8 @@ struct camss {
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;
 	struct device *dev;
+	struct clk_bulk_data *pm_clks;
+	int num_pm_clks;
 	struct csiphy_device *csiphy;
 	struct tpg_device *tpg;
 	struct csid_device *csid;

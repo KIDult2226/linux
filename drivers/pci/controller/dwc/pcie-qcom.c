@@ -328,7 +328,13 @@ struct qcom_pcie {
 	int global_irq;
 	bool use_pm_opp;
 	struct mutex reset_lock;
+	bool phy_exited;
 };
+
+static bool phy_exit_suspend = true;
+module_param(phy_exit_suspend, bool, 0644);
+MODULE_PARM_DESC(phy_exit_suspend,
+		 "Exit PCIe PHY during noirq system suspend to drop XO/aux clocks");
 
 #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
 static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
@@ -416,6 +422,16 @@ static void qcom_pcie_set_slot_cap(struct dw_pcie *pci)
 	 * Attention Button Present in Slot Capabilities.
 	 */
 	val &= ~PCI_EXP_SLTCAP_ABP;
+
+	/*
+	 * When PCIe native hotplug is disabled, advertising HotPlug Capable
+	 * on a soldered Root Port causes pci_bridge_d3_possible() to reject
+	 * D3hot/L2/D3cold transitions (leaving the RC, PHY clocks, and DDR
+	 * interconnect votes active throughout system suspend).
+	 */
+	if (!IS_ENABLED(CONFIG_HOTPLUG_PCI_PCIE))
+		val &= ~(PCI_EXP_SLTCAP_HPC | PCI_EXP_SLTCAP_HPS);
+
 	writel(val, pci->dbi_base + offset + PCI_EXP_SLTCAP);
 
 	dw_pcie_dbi_ro_wr_dis(pci);
@@ -1435,6 +1451,36 @@ static void qcom_pcie_phy_power_off(struct qcom_pcie *pcie)
 
 	list_for_each_entry(port, &pcie->ports, list)
 		phy_power_off(port->phy);
+}
+
+static void qcom_pcie_phy_exit(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_port *port;
+
+	list_for_each_entry(port, &pcie->ports, list)
+		phy_exit(port->phy);
+}
+
+static int qcom_pcie_phy_init(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_port *port;
+	int ret;
+
+	list_for_each_entry(port, &pcie->ports, list) {
+		ret = phy_init(port->phy);
+		if (ret) {
+			struct qcom_pcie_port *prev;
+
+			list_for_each_entry(prev, &pcie->ports, list) {
+				if (prev == port)
+					break;
+				phy_exit(prev->phy);
+			}
+			return ret;
+		}
+	}
+
+	return 0;
 }
 
 static int qcom_pcie_phy_power_on(struct qcom_pcie *pcie)
@@ -2469,6 +2515,11 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		return ret;
 
 	if (pcie->pci->suspended) {
+		if (phy_exit_suspend) {
+			dev_dbg(dev, "exiting PCIe PHY for suspend\n");
+			qcom_pcie_phy_exit(pcie);
+			pcie->phy_exited = true;
+		}
 		ret = icc_disable(pcie->icc_mem);
 		if (ret)
 			dev_err(dev, "Failed to disable PCIe-MEM interconnect path: %d\n", ret);
@@ -2545,6 +2596,15 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 		if (ret) {
 			dev_err(dev, "Failed to enable PCIe-MEM interconnect path: %d\n", ret);
 			goto disable_icc_cpu;
+		}
+
+		if (pcie->phy_exited) {
+			ret = qcom_pcie_phy_init(pcie);
+			if (ret) {
+				dev_err(dev, "Failed to re-init PCIe PHY: %d\n", ret);
+				goto disable_icc_mem;
+			}
+			pcie->phy_exited = false;
 		}
 
 		/*

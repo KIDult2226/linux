@@ -1513,7 +1513,7 @@ static void clk_core_disable_unprepare(struct clk_core *core)
 	clk_core_unprepare_lock(core);
 }
 
-static void __init clk_unprepare_unused_subtree(struct clk_core *core)
+static void clk_unprepare_unused_subtree(struct clk_core *core)
 {
 	struct clk_core *child;
 
@@ -1538,7 +1538,7 @@ static void __init clk_unprepare_unused_subtree(struct clk_core *core)
 	}
 }
 
-static void __init clk_disable_unused_subtree(struct clk_core *core)
+static void clk_disable_unused_subtree(struct clk_core *core)
 {
 	struct clk_core *child;
 	unsigned long flags;
@@ -1587,15 +1587,10 @@ static int __init clk_ignore_unused_setup(char *__unused)
 }
 __setup("clk_ignore_unused", clk_ignore_unused_setup);
 
-static int __init clk_disable_unused(void)
+static int clk_disable_unused_now(void)
 {
 	struct clk_core *core;
 	int ret;
-
-	if (clk_ignore_unused) {
-		pr_warn("clk: Not disabling unused clocks\n");
-		return 0;
-	}
 
 	pr_info("clk: Disabling unused clocks\n");
 
@@ -1625,6 +1620,15 @@ static int __init clk_disable_unused(void)
 	clk_pm_runtime_put_all();
 
 	return 0;
+}
+
+static int __init clk_disable_unused(void)
+{
+	if (clk_ignore_unused) {
+		pr_warn("clk: Not disabling unused clocks\n");
+		return 0;
+	}
+	return clk_disable_unused_now();
 }
 late_initcall_sync(clk_disable_unused);
 
@@ -3888,6 +3892,15 @@ static void clk_debug_unregister(struct clk_core *core)
  * debugfs is setup. It should only be called once at boot-time, all other clks
  * added dynamically will be done so with clk_debug_register.
  */
+static int clk_disable_unused_set(void *data, u64 val)
+{
+	if (!val)
+		return 0;
+	return clk_disable_unused_now();
+}
+DEFINE_DEBUGFS_ATTRIBUTE(clk_disable_unused_fops, NULL,
+			 clk_disable_unused_set, "%llu\n");
+
 static int __init clk_debug_init(void)
 {
 	struct clk_core *core;
@@ -3920,6 +3933,8 @@ static int __init clk_debug_init(void)
 			    &clk_summary_fops);
 	debugfs_create_file("clk_orphan_dump", 0444, rootdir, &orphan_list,
 			    &clk_dump_fops);
+	debugfs_create_file("disable_unused", 0200, rootdir, NULL,
+			    &clk_disable_unused_fops);
 
 	mutex_lock(&clk_debug_lock);
 	hlist_for_each_entry(core, &clk_debug_list, debug_node)

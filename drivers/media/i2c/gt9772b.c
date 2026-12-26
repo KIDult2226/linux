@@ -276,8 +276,10 @@ static int gt9772b_runtime_suspend(struct device *dev)
 	return 0;
 }
 
-static DEFINE_RUNTIME_DEV_PM_OPS(gt9772b_pm_ops, gt9772b_runtime_suspend,
-				 gt9772b_runtime_resume, NULL);
+static const struct dev_pm_ops gt9772b_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+	RUNTIME_PM_OPS(gt9772b_runtime_suspend, gt9772b_runtime_resume, NULL)
+};
 
 static int gt9772b_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {

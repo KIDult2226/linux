@@ -33,6 +33,7 @@ enum qcom_battmgr_variant {
 #define BATTMGR_BAT_STATUS		0x1
 
 #define BATTMGR_REQUEST_NOTIFICATION	0x4
+#define BATTMGR_DISABLE_NOTIFICATION	0x5
 
 #define BATTMGR_NOTIFICATION		0x7
 #define NOTIF_BAT_PROPERTY		0x30
@@ -115,6 +116,8 @@ enum qcom_battmgr_variant {
  * BATTERY_CHARGE_ENABLE 9.  The stock sysfs attribute named
  * "charging_enable" maps to property 9 and "input_suspend" to 6.
  */
+#define LENOVO_SYSTEM_SUSPEND		0
+#define LENOVO_SYSTEM_RESUME		1
 #define LENOVO_INPUT_SUSPEND		6
 #define LENOVO_CHARGING_ENABLE		9
 #define LENOVO_BATTERY_MAINTENANCE	10
@@ -355,6 +358,10 @@ struct qcom_battmgr {
 	struct completion ack;
 
 	bool service_up;
+	bool notif_disabled;
+	bool lenovo_suspended;
+	bool suspended;
+	unsigned long deferred_notify;
 
 	bool lenovo_charger;
 	bool hold_owned;
@@ -2043,18 +2050,29 @@ static const struct power_supply_desc sm8350_wls_psy_desc = {
 	.get_property = qcom_battmgr_wls_get_property,
 };
 
+#define BATTMGR_DEFERRED_BAT	0
+#define BATTMGR_DEFERRED_USB	1
+#define BATTMGR_DEFERRED_WLS	2
+
+static bool suspend_defer_notif = true;
+module_param(suspend_defer_notif, bool, 0644);
+MODULE_PARM_DESC(suspend_defer_notif,
+		 "Defer power_supply_changed() uevent/RPC storms while suspended until resume");
+
 static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 				      const struct qcom_battmgr_message *msg,
 				      int len)
 {
 	size_t payload_len = len - sizeof(struct pmic_glink_hdr);
 	unsigned int notification;
+	bool defer;
 
 	if (payload_len != sizeof(msg->notification)) {
 		dev_warn(battmgr->dev, "ignoring notification with invalid length\n");
 		return;
 	}
 
+	defer = suspend_defer_notif && READ_ONCE(battmgr->suspended);
 	notification = le32_to_cpu(msg->notification);
 	notification &= 0xff;
 	switch (notification) {
@@ -2064,17 +2082,29 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_BAT_STATUS:
 	case NOTIF_BAT_PROPERTY:
 	case NOTIF_BAT_CHARGING_STATE:
-		power_supply_changed(battmgr->bat_psy);
+		if (defer)
+			set_bit(BATTMGR_DEFERRED_BAT, &battmgr->deferred_notify);
+		else
+			power_supply_changed(battmgr->bat_psy);
 		break;
 	case NOTIF_BAT_STATUS_SM8750:
 		battmgr->info.valid = false;
-		power_supply_changed(battmgr->bat_psy);
+		if (defer)
+			set_bit(BATTMGR_DEFERRED_BAT, &battmgr->deferred_notify);
+		else
+			power_supply_changed(battmgr->bat_psy);
 		break;
 	case NOTIF_USB_PROPERTY:
-		power_supply_changed(battmgr->usb_psy);
+		if (defer)
+			set_bit(BATTMGR_DEFERRED_USB, &battmgr->deferred_notify);
+		else
+			power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
-		power_supply_changed(battmgr->wls_psy);
+		if (defer)
+			set_bit(BATTMGR_DEFERRED_WLS, &battmgr->deferred_notify);
+		else
+			power_supply_changed(battmgr->wls_psy);
 		break;
 	default:
 		dev_err(battmgr->dev, "unknown notification: %#x\n", notification);
@@ -2148,6 +2178,7 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
 
 	switch (opcode) {
 	case BATTMGR_REQUEST_NOTIFICATION:
+	case BATTMGR_DISABLE_NOTIFICATION:
 		battmgr->error = 0;
 		break;
 	case BATTMGR_BAT_INFO:
@@ -2442,6 +2473,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		}
 		break;
 	case BATTMGR_REQUEST_NOTIFICATION:
+	case BATTMGR_DISABLE_NOTIFICATION:
 	case BATTMGR_CHG_CTRL_LIMIT_EN:
 		battmgr->error = 0;
 		break;
@@ -2490,6 +2522,13 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 		return;
 
 	opcode = le32_to_cpu(hdr->opcode);
+	if (opcode == BATTMGR_NOTIFICATION && len >= sizeof(*hdr) + sizeof(__le32)) {
+		const struct qcom_battmgr_message *m = data;
+		dev_dbg(battmgr->dev, "battmgr cb opcode=%#x notif=%#x len=%zu\n",
+			opcode, le32_to_cpu(m->notification), len);
+	} else {
+		dev_dbg(battmgr->dev, "battmgr cb opcode=%#x len=%zu\n", opcode, len);
+	}
 
 	if (battmgr->lenovo_charger &&
 	    (opcode == BATTMGR_LENOVO_PROPERTY_GET ||
@@ -2698,6 +2737,110 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	return 0;
 }
 
+static bool suspend_disable_notif = true;
+module_param(suspend_disable_notif, bool, 0644);
+MODULE_PARM_DESC(suspend_disable_notif,
+		 "Send BATTMGR_DISABLE_NOTIFICATION (0x5) on system suspend to silence periodic ADSP wakeups");
+
+static bool suspend_lenovo_state = true;
+module_param(suspend_lenovo_state, bool, 0644);
+MODULE_PARM_DESC(suspend_lenovo_state,
+		 "Send Lenovo SYSTEM_SUSPEND/SYSTEM_RESUME property on system suspend/resume");
+
+static int qcom_battmgr_set_notifications(struct qcom_battmgr *battmgr, bool enable)
+{
+	struct qcom_battmgr_enable_request req = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_NOTIFY),
+		.hdr.opcode = cpu_to_le32(enable ? BATTMGR_REQUEST_NOTIFICATION :
+					  BATTMGR_DISABLE_NOTIFICATION),
+	};
+
+	lockdep_assert_held(&battmgr->lock);
+	return qcom_battmgr_request(battmgr, &req, sizeof(req));
+}
+
+static int qcom_battmgr_suspend(struct device *dev)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	int ret;
+
+	if (!battmgr)
+		return 0;
+
+	WRITE_ONCE(battmgr->suspended, true);
+	smp_mb();
+
+	if (!READ_ONCE(battmgr->service_up))
+		return 0;
+
+	mutex_lock(&battmgr->lock);
+	if (suspend_disable_notif && !battmgr->notif_disabled) {
+		ret = qcom_battmgr_set_notifications(battmgr, false);
+		if (ret)
+			dev_warn(dev, "failed to disable ADSP battmgr notifications: %d\n", ret);
+		else
+			battmgr->notif_disabled = true;
+	}
+	if (battmgr->lenovo_charger && suspend_lenovo_state && !battmgr->lenovo_suspended) {
+		ret = qcom_battmgr_lenovo_request(battmgr, BATTMGR_LENOVO_PROPERTY_SET,
+						  LENOVO_SYSTEM_SUSPEND, 1);
+		if (ret)
+			dev_warn(dev, "failed to send Lenovo SYSTEM_SUSPEND: %d\n", ret);
+		else
+			battmgr->lenovo_suspended = true;
+	}
+	mutex_unlock(&battmgr->lock);
+
+	return 0;
+}
+
+static int qcom_battmgr_resume(struct device *dev)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	unsigned long deferred;
+	bool changed = false;
+	int ret;
+
+	if (!battmgr)
+		return 0;
+
+	WRITE_ONCE(battmgr->suspended, false);
+	smp_mb();
+
+	if (READ_ONCE(battmgr->service_up)) {
+		mutex_lock(&battmgr->lock);
+		if (battmgr->lenovo_suspended) {
+			ret = qcom_battmgr_lenovo_request(battmgr, BATTMGR_LENOVO_PROPERTY_SET,
+							  LENOVO_SYSTEM_RESUME, 1);
+			if (ret)
+				dev_warn(dev, "failed to send Lenovo SYSTEM_RESUME: %d\n", ret);
+			battmgr->lenovo_suspended = false;
+		}
+		if (battmgr->notif_disabled) {
+			ret = qcom_battmgr_set_notifications(battmgr, true);
+			if (ret)
+				dev_warn(dev, "failed to re-enable ADSP battmgr notifications: %d\n", ret);
+			battmgr->notif_disabled = false;
+			changed = true;
+		}
+		mutex_unlock(&battmgr->lock);
+	}
+
+	deferred = xchg(&battmgr->deferred_notify, 0);
+	if ((changed || test_bit(BATTMGR_DEFERRED_BAT, &deferred)) && battmgr->bat_psy)
+		power_supply_changed(battmgr->bat_psy);
+	if (test_bit(BATTMGR_DEFERRED_USB, &deferred) && battmgr->usb_psy)
+		power_supply_changed(battmgr->usb_psy);
+	if (test_bit(BATTMGR_DEFERRED_WLS, &deferred) && battmgr->wls_psy)
+		power_supply_changed(battmgr->wls_psy);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(qcom_battmgr_pm_ops,
+				qcom_battmgr_suspend, qcom_battmgr_resume);
+
 static const struct auxiliary_device_id qcom_battmgr_id_table[] = {
 	{ .name = "pmic_glink.power-supply", },
 	{},
@@ -2710,6 +2853,9 @@ static struct auxiliary_driver qcom_battmgr_driver = {
 	.remove = lenovo_shutdown,
 	.shutdown = lenovo_shutdown,
 	.id_table = qcom_battmgr_id_table,
+	.driver = {
+		.pm = pm_sleep_ptr(&qcom_battmgr_pm_ops),
+	},
 };
 
 module_auxiliary_driver(qcom_battmgr_driver);
