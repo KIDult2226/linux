@@ -1,6 +1,7 @@
 /q6apm/sp-bank.bin
 /q6apm/sp-re.bin
-/private/
+!/private/sp-bank.bin
+!/private/sp-re.bin
 *.o
 *.ko
 *.mod

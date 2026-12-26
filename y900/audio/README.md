@@ -43,32 +43,38 @@ is **PENDING** in the next controlled audio window.
   `vi.inc` overlay cells committed here; no firmware blob).
 - `topology/`: m4 topology sources for volume-only/protection/full companion
   candidates. `topology/build-topology.py` builds the full companion
-  SAL/SP_RX/SPLITTER graph from private extracted inputs and validates the
-  generated binary; see `topology/README.md`. The stock `lowlatency.bin`
-  (Awinic Mojito payload) and ACDB calibration input are private and are not
-  committed; see `y900/audio/deploy/MANIFEST.md` and `REPORT.md`.
+  SAL/SP_RX/SPLITTER graph from extracted inputs and validates the
+  generated binary; see `topology/README.md`.
 - `deploy/`: guarded deploy/rollback/acceptance scripts and docs. Generated
   `.ko`, topology `.bin`, ACF, and checksum manifests are private artifacts;
-  do not commit them to this public repository.
+  do not commit them to this public repository. The runtime audio firmware
+  blobs (Y900/TB522FU-only) are published directly in the public
+  `y900-porting` repository: `audio/firmware/` (`TB522FU-skt-tplg.bin`,
+  `aw88461_acf.bin`, `sp-bank.bin`, `sp-re.bin`) and release
+  `y900-device-support-20261226`.
 
-## Required private inputs (not in git)
+## Included inputs (Y900 / TB522FU device-series specific)
 
-The proprietary calibration/firmware blobs are intentionally excluded from
-the public tree. For `q6apm` builds, `q6apm/aw_bank.S` needs `sp-bank.bin`
-(32712 B) and `sp-re.bin` (48 B) from the private Y900 audio package
-(`cp91/fx-reverse/loom10-port/package/src` or `q6apm/`). The optional
-`y900/build-kernel.sh` hook reads them from `Y900_AUDIO_INPUTS` (default
+The two proprietary speaker-bank inputs required by `q6apm/aw_bank.S` are now
+**committed in this public tree** under `y900/audio/private/` (Y900/TB522FU
+only, extracted from the stock audio chain; no per-unit serial or calibration
+data; follow original vendor licenses):
+
+- `private/sp-bank.bin` — 32,712 B, SHA-256 `b086e43ffa631ab826640383a1f4a6b90f78f3511e46a53e107ce69bd235b3c4`
+- `private/sp-re.bin` — 48 B, SHA-256 `c84c1bb5a5804e55d32d8d9b52490903c85e72cbaeea8a01560b1f14ca568ed9`
+
+`y900/build-kernel.sh` reads them from `Y900_AUDIO_INPUTS` (default
 `$ROOT/y900/audio/private`):
 
 ```sh
-install -d y900/audio/private
-cp <private-package>/q6apm/sp-bank.bin y900/audio/private/
-cp <private-package>/q6apm/sp-re.bin  y900/audio/private/
-Y900_AUDIO_INPUTS=$ROOT/y900/audio/private y900/build-kernel.sh
+Y900_AUDIO_INPUTS="$PWD/y900/audio/private" y900/build-kernel.sh
 ```
 
-When the private files are absent, CI keeps the in-tree upstream q6apm and
-still builds the in-tree aw88461/sc8280xp patches and `tb522fu_vi.ko`.
+The generated runtime topology/ACF files are also public in `y900-porting`
+`audio/firmware/` (`TB522FU-skt-tplg.bin` c6bcf812…, `aw88461_acf.bin`
+6cfebc68…) and attached to `y900-device-support-20261226`. `topology/build-topology.py`
+remains reproducible with your own stock extracted inputs; the m4 source is
+public here.
 
 ## Merge gate
 
