@@ -41,7 +41,7 @@
 #define CAM_SMMU_MULTI_REGION_MAX 2
 
 #define GET_SMMU_HDL(x, y) (((x) << COOKIE_SIZE) | ((y) & COOKIE_MASK))
-#define GET_SMMU_MULTI_CLIENT_IDX(x) (((x) >> MULTI_CLIENT_REGION_SHIFT))
+#define GET_SMMU_MULTI_CLIENT_IDX(x) (((uint32_t)(x)) >> MULTI_CLIENT_REGION_SHIFT)
 #define CAM_SMMU_HDL_VALIDATE(x, y) ((x) != ((y) & CAM_SMMU_HDL_MASK))
 
 #define CAM_SMMU_MONITOR_MAX_ENTRIES   100
@@ -648,7 +648,7 @@ static int cam_smmu_validate_nested_region_idx(
 err:
 	CAM_ERR(CAM_SMMU,
 		"Nested region idx=%d exceeds max regions=%d for region_id=%d in cb=%s",
-		nested_reg_idx, cb_info->shared_info.num_regions, region_id, cb_info->name[0]);
+		*nested_reg_idx, cb_info->shared_info.num_regions, region_id, cb_info->name[0]);
 	return -EINVAL;
 }
 
@@ -656,8 +656,8 @@ static inline int cam_smmu_get_multiregion_client_dev_idx(
 	struct cam_context_bank_info *cb_info, int32_t multi_client_device_idx,
 	int32_t region_id, int32_t *region_idx)
 {
-	if (cb_info->num_multi_regions && multi_client_device_idx) {
-		*region_idx = multi_client_device_idx;
+	if (cb_info->num_multi_regions > 0 && multi_client_device_idx > 0) {
+		*region_idx = multi_client_device_idx - 1;
 		return cam_smmu_validate_nested_region_idx(cb_info, region_idx, region_id);
 	}
 
@@ -1241,8 +1241,13 @@ static int cam_smmu_create_add_handle_in_table(char *name,
 					iommu_cb_set.cb_info[i].device_count++;
 
 				*hdl = handle;
-				CAM_DBG(CAM_SMMU, "%s creates handle 0x%x",
-					name, handle);
+				if (iommu_cb_set.cb_info[i].is_mul_client &&
+				    iommu_cb_set.cb_info[i].num_multi_regions > 0) {
+					cam_smmu_update_multiregion_dev_id(
+						&iommu_cb_set.cb_info[i], name, hdl);
+				}
+				CAM_DBG(CAM_SMMU, "%s creates handle 0x%x cb_handle 0x%x",
+					name, *hdl, handle);
 				mutex_unlock(&iommu_cb_set.cb_info[i].lock);
 				rc = 0;
 				goto end;
@@ -1259,7 +1264,7 @@ static int cam_smmu_create_add_handle_in_table(char *name,
 				if (iommu_cb_set.cb_info[i].is_mul_client) {
 					iommu_cb_set.cb_info[i].device_count++;
 					*hdl = iommu_cb_set.cb_info[i].handle;
-					if (iommu_cb_set.cb_info[i].num_multi_regions) {
+					if (iommu_cb_set.cb_info[i].num_multi_regions > 0) {
 						cam_smmu_update_multiregion_dev_id(
 							&iommu_cb_set.cb_info[i], name, hdl);
 					}
@@ -3226,7 +3231,7 @@ int cam_smmu_ops(int handle, enum cam_smmu_ops_param ops)
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
-	if (iommu_cb_set.cb_info[idx].handle != handle) {
+	if (CAM_SMMU_HDL_VALIDATE(iommu_cb_set.cb_info[idx].handle, handle)) {
 		CAM_ERR(CAM_SMMU,
 			"Error: hdl is not valid, table_hdl = %x, hdl = %x",
 			iommu_cb_set.cb_info[idx].handle, handle);
@@ -3458,7 +3463,7 @@ int cam_smmu_get_scratch_iova(int handle,
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
-	if (iommu_cb_set.cb_info[idx].handle != handle) {
+	if (CAM_SMMU_HDL_VALIDATE(iommu_cb_set.cb_info[idx].handle, handle)) {
 		CAM_ERR(CAM_SMMU,
 			"Error: hdl is not valid, table_hdl = %x, hdl = %x",
 			iommu_cb_set.cb_info[idx].handle, handle);
@@ -3535,7 +3540,7 @@ int cam_smmu_put_scratch_iova(int handle,
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
-	if (iommu_cb_set.cb_info[idx].handle != handle) {
+	if (CAM_SMMU_HDL_VALIDATE(iommu_cb_set.cb_info[idx].handle, handle)) {
 		CAM_ERR(CAM_SMMU,
 			"Error: hdl is not valid, table_hdl = %x, hdl = %x",
 			iommu_cb_set.cb_info[idx].handle, handle);
@@ -4020,7 +4025,7 @@ int cam_smmu_map_kernel_iova(int handle, struct dma_buf *buf,
 		goto get_addr_end;
 	}
 
-	if (iommu_cb_set.cb_info[idx].handle != handle) {
+	if (CAM_SMMU_HDL_VALIDATE(iommu_cb_set.cb_info[idx].handle, handle)) {
 		CAM_ERR(CAM_SMMU, "hdl is not valid, table_hdl = %x, hdl = %x",
 			iommu_cb_set.cb_info[idx].handle, handle);
 		rc = -EINVAL;
@@ -4327,7 +4332,7 @@ int cam_smmu_unmap_kernel_iova(int handle,
 		goto unmap_end;
 	}
 
-	if (iommu_cb_set.cb_info[idx].handle != handle) {
+	if (CAM_SMMU_HDL_VALIDATE(iommu_cb_set.cb_info[idx].handle, handle)) {
 		CAM_ERR(CAM_SMMU,
 			"Error: hdl is not valid, table_hdl = %x, hdl = %x",
 			iommu_cb_set.cb_info[idx].handle, handle);
@@ -4379,7 +4384,7 @@ int cam_smmu_put_iova(int handle, int ion_fd, struct dma_buf *dma_buf)
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
-	if (iommu_cb_set.cb_info[idx].handle != handle) {
+	if (CAM_SMMU_HDL_VALIDATE(iommu_cb_set.cb_info[idx].handle, handle)) {
 		CAM_ERR(CAM_SMMU,
 			"Error: hdl is not valid, table_hdl = %x, hdl = %x",
 			iommu_cb_set.cb_info[idx].handle, handle);
@@ -5300,7 +5305,9 @@ static int cam_populate_smmu_context_banks(struct device *dev,
 
 	cb->num_multi_regions = of_property_count_strings(dev->of_node,
 		"multiple-same-region-clients");
-	if (cb->num_multi_regions > CAM_SMMU_MULTI_REGION_MAX) {
+	if (cb->num_multi_regions < 0) {
+		cb->num_multi_regions = 0;
+	} else if (cb->num_multi_regions > CAM_SMMU_MULTI_REGION_MAX) {
 		CAM_ERR(CAM_CDM, "Invalid count of multi region clients = %d",
 			cb->num_multi_regions);
 		rc = -EINVAL;
@@ -5320,7 +5327,7 @@ static int cam_populate_smmu_context_banks(struct device *dev,
 
 		/* Needs to match shared hdl client list */
 		for (i = 0; i < cb->num_shared_hdl; i++) {
-			if (strcmp(cb->name[i], cb->multi_region_clients[j])) {
+			if (!strcmp(cb->name[i], cb->multi_region_clients[j])) {
 				is_found = true;
 				break;
 			}

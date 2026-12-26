@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Y900 (TB522FU) static downstream camera/ICP/IPE nodes (Route D Phase 1).
+ * Y900 (TB522FU) static downstream camera/ICP/IPE/OFE nodes (Route D Phase 4).
  * Included from sm8750-lenovo-y900-acm.dts.
  * Existing references use symbolic phandles; new phandles allocate after base
- * nodes. cam_cpas uses qcom,nrt-only-qchannel (NRT-only CAMNOC handshake).
- * Phase 4 placeholders (icp1/ofe + bus nodes) are status = "disabled".
+ * nodes (0x500..0x523). cam_cpas uses qcom,nrt-only-qchannel (NRT-only CAMNOC
+ * handshake). Both ICP0+IPE0 and ICP1+OFE static nodes are enabled.
  */
 #include <dt-bindings/clock/qcom,sm8750-camcc.h>
 #include <dt-bindings/clock/qcom,sm8750-gcc.h>
@@ -53,6 +53,16 @@
 					opp-575000000 { opp-hz = /bits/ 64 <575000000>; };
 					opp-675000000 { opp-hz = /bits/ 64 <675000000>; };
 					opp-825000000 { opp-hz = /bits/ 64 <825000000>; };
+				};
+
+				cam_ofe_opp_table: opp-table-ofe {
+					phandle = <0x523>;
+					compatible = "operating-points-v2";
+					opp-338800000 { opp-hz = /bits/ 64 <338800000>; };
+					opp-484000000 { opp-hz = /bits/ 64 <484000000>; };
+					opp-586000000 { opp-hz = /bits/ 64 <586000000>; };
+					opp-688000000 { opp-hz = /bits/ 64 <688000000>; };
+					opp-841000000 { opp-hz = /bits/ 64 <841000000>; };
 				};
 
 				cam_smmu: qcom,cam-smmu {
@@ -348,6 +358,7 @@
 
 						level1-nodes {
 							level-index = <1>;
+							camnoc-max-needed;
 
 							level1_nrt2_wr: level1-nrt2-wr {
 								phandle = <0x510>;
@@ -355,7 +366,6 @@
 								node-name = "level1-nrt2-wr";
 								traffic-merge-type = <0>;
 								parent-node = <&level2_nrt_wr>;
-								status = "disabled";
 							};
 
 							level1_nrt4_rd: level1-nrt4-rd {
@@ -364,7 +374,6 @@
 								node-name = "level1-nrt4-rd";
 								traffic-merge-type = <0>;
 								parent-node = <&level2_nrt_rd>;
-								status = "disabled";
 							};
 
 							level1_nrt3_wr: level1-nrt3-wr {
@@ -372,8 +381,7 @@
 								cell-index = <11>;
 								node-name = "level1-nrt3-wr";
 								traffic-merge-type = <0>;
-								parent-node = <&level2_nrt_rd>;
-								status = "disabled";
+								parent-node = <&level2_nrt_wr>;
 							};
 						};
 
@@ -428,7 +436,6 @@
 								traffic-transaction-type = <0>;
 								client-name = "icp1";
 								node-name = "icp1-all-rd";
-								status = "disabled";
 							};
 
 							ofe0_linear_wr: ofe0-linear-wr {
@@ -440,7 +447,6 @@
 								traffic-transaction-type = <1>;
 								client-name = "ofe0";
 								node-name = "ofe0-linear-wr";
-								status = "disabled";
 							};
 
 							ofe0_in_rd: ofe0-in-rd {
@@ -452,7 +458,6 @@
 								traffic-transaction-type = <0>;
 								client-name = "ofe0";
 								node-name = "ofe0-in-rd";
-								status = "disabled";
 							};
 
 							ofe0_ubwc_wr: ofe0-ubwc-wr {
@@ -464,7 +469,6 @@
 								traffic-transaction-type = <1>;
 								client-name = "ofe0";
 								node-name = "ofe0-ubwc-wr";
-								status = "disabled";
 							};
 
 						};
@@ -544,9 +548,8 @@
 				cam_icp1: qcom,cam-icp1 {
 					phandle = <0x51e>;
 					cell-index = <1>;
-					status = "disabled";
+					status = "okay";
 					compatible = "qcom,cam-icp1";
-					ipe_bps_pc_en;
 					icp_use_pil;
 					icp_pc_en;
 					num-ofe = <1>;
@@ -554,10 +557,10 @@
 					compat-hw-name = "qcom,icp1", "qcom,ofe";
 				};
 
-				cam_icp1_hw: qcom,icp1@ac150000 {
+				cam_icp1_hw: qcom,icp1@ac16000 {
 					phandle = <0x51f>;
 					cell-index = <1>;
-					status = "disabled";
+					status = "okay";
 					compatible = "qcom,cam-icp_v2_1";
 					operating-points-v2 = <&cam_icp0_opp_table>;
 					fw-pas-id = <0x32>;
@@ -584,8 +587,9 @@
 				cam_ofe: qcom,ofe@ac2a000 {
 					phandle = <0x520>;
 					cell-index = <0>;
-					status = "disabled";
+					status = "okay";
 					compatible = "qcom,cam-ofe";
+					operating-points-v2 = <&cam_ofe_opp_table>;
 					power-domains = <&camcc CAM_CC_OFE_GDSC>;
 					nrt-device;
 					src-clock-name = "ofe_clk_src";

@@ -120,14 +120,15 @@ cp y900/npu/cdsp-session.sh y900/npu/fw.sha256 y900/npu/activate \
 cp y900/iris/activate.sh "$OUT/activate-iris.sh"
 cp y900/iris/tb522fu-iris-loom10.service "$OUT/"
 cp y900/camera/tb522fu-camera-loom10.service "$OUT/"
-cp y900/camera/60-persistent-v4l.rules y900/camera/90-y900-cam-icp.rules \
-	y900/camera/90-y900-cam-icp.conf "$OUT/"
+cp y900/camera/60-persistent-v4l.rules y900/camera/71-y900-cam-icp-no-uaccess.rules \
+	y900/camera/90-y900-cam-icp.rules y900/camera/90-y900-cam-icp.conf "$OUT/"
 # Top-level firmware asset (standard /usr/lib/firmware/qcom/sm8750/lenovo/tb522fu
 # layout).  publish-host-kernel-release.sh only uploads top-level regular files.
 if [[ -n ${Y900_CAMERA_ICP_INPUTS:-} && -d $Y900_CAMERA_ICP_INPUTS ]]; then
 	fw_stage=$(mktemp -d /tmp/y900-cam-icp-fw.XXXXXX)
 	install -d "$fw_stage/usr/lib/firmware/qcom/sm8750/lenovo/tb522fu"
 	install -m644 "$Y900_CAMERA_ICP_INPUTS"/CAMERA_ICP.* \
+		"$Y900_CAMERA_ICP_INPUTS"/CAMERA_ICP_1.* \
 		"$fw_stage/usr/lib/firmware/qcom/sm8750/lenovo/tb522fu/"
 	tar --zstd --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
 		-C "$fw_stage" -cf "$OUT/y900-camera-icp-fw.tar.zst" \
@@ -145,6 +146,7 @@ fw_sum_args=()
 	tb522fu_rear_capture.ko \
 	70-tb522fu-aon-cam.rules \
 	60-persistent-v4l.rules \
+	71-y900-cam-icp-no-uaccess.rules \
 	90-y900-cam-icp.rules 90-y900-cam-icp.conf \
 	cdsp-session.sh fw.sha256 activate activate.template install-npu-bundle.sh \
 	activate-iris.sh tb522fu-iris-loom10.service tb522fu-camera-loom10.service \

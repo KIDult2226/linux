@@ -391,7 +391,8 @@ static bool cam_mem_mgr_is_iova_info_updated_locked(
 
 	vaddr_entry = &hw_vaddr_info_arr[entry];
 	if (vaddr_entry->valid_mapping &&
-		vaddr_entry->iommu_hdl == iommu_hdl)
+		(vaddr_entry->iommu_hdl & CAM_SMMU_HDL_MASK) ==
+		(iommu_hdl & CAM_SMMU_HDL_MASK))
 		return true;
 
 	return false;
@@ -432,7 +433,9 @@ static int cam_mem_mgr_try_retrieving_hwva_locked(
 		hdl_info =  &tbl.bufq[idx].hdls_info[entry];
 
 		/* Ensure we are picking a valid entry */
-		if ((hdl_info->iommu_hdl == mmu_handle) && (hdl_info->addr_updated)) {
+		if (((hdl_info->iommu_hdl & CAM_SMMU_HDL_MASK) ==
+		     (mmu_handle & CAM_SMMU_HDL_MASK)) &&
+		    (hdl_info->addr_updated)) {
 			*iova_ptr = hdl_info->vaddr;
 			*len_ptr = hdl_info->len;
 			if (buf_tracker)

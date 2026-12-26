@@ -2565,11 +2565,14 @@ static int cam_cpas_hw_start(void *hw_priv, void *start_args,
 		}
 
 		if (cpas_core->internal_ops.qchannel_handshake) {
-			rc = cpas_core->internal_ops.qchannel_handshake(cpas_hw, true, false);
-			if (rc) {
-				CAM_WARN(CAM_CPAS, "failed in qchannel_handshake rc=%d", rc);
-				/* Do not return error, passthrough */
-
+			/*
+			 * On mainline cam_cc_titan_top_gdsc with qcom,nrt-only-qchannel,
+			 * CPAS_STOP clears qchannel_ctrl (0xF4) and the GDSC does not
+			 * re-assert it on power-on, so a force_on=false poll always
+			 * times out with qstat=0x0 before the force_on=true retry
+			 * succeeds. Assert qchannel_ctrl directly on the first call.
+			 */
+			if (soc_private->nrt_only_qchannel) {
 				rc = cpas_core->internal_ops.qchannel_handshake(cpas_hw,
 					true, true);
 				if (rc) {
@@ -2577,6 +2580,22 @@ static int cam_cpas_hw_start(void *hw_priv, void *start_args,
 						"failed in qchannel_handshake, hw blocks may not work rc=%d",
 						rc);
 					/* Do not return error, passthrough */
+				}
+			} else {
+				rc = cpas_core->internal_ops.qchannel_handshake(cpas_hw,
+					true, false);
+				if (rc) {
+					CAM_WARN(CAM_CPAS, "failed in qchannel_handshake rc=%d", rc);
+					/* Do not return error, passthrough */
+
+					rc = cpas_core->internal_ops.qchannel_handshake(cpas_hw,
+						true, true);
+					if (rc) {
+						CAM_ERR(CAM_CPAS,
+							"failed in qchannel_handshake, hw blocks may not work rc=%d",
+							rc);
+						/* Do not return error, passthrough */
+					}
 				}
 			}
 		}

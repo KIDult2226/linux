@@ -1129,11 +1129,11 @@ static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 	struct cam_cpas_private_soc *soc_private =
 			(struct cam_cpas_private_soc *) cpas_hw->soc_info.soc_private;
 
-	pr_info("Y900-CAM: cpas poweron enter nrt_only=%d num_camnoc=%d\n",
+	CAM_DBG(CAM_CPAS, "Y900-CAM: cpas poweron enter nrt_only=%d num_camnoc=%d",
 		soc_private->nrt_only_qchannel, cpas_core->num_valid_camnoc);
 	for (i = 0; i < cpas_core->num_valid_camnoc; i++) {
 		if (cam_cpastop_skip_rt_camnoc(cpas_core, soc_private, i)) {
-			pr_info("Y900-CAM: cpas poweron skip RT camnoc idx=%d\n", i);
+			CAM_DBG(CAM_CPAS, "Y900-CAM: cpas poweron skip RT camnoc idx=%d", i);
 			continue;
 		}
 		cam_cpastop_reset_irq(0x0, cpas_hw, i);
@@ -1142,7 +1142,7 @@ static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 	if (!soc_private->enable_secure_qos_update) {
 		for (i = 0; i < cpas_core->num_valid_camnoc; i++) {
 			if (cam_cpastop_skip_rt_camnoc(cpas_core, soc_private, i)) {
-				pr_info("Y900-CAM: cpas poweron skip RT QoS idx=%d\n", i);
+				CAM_DBG(CAM_CPAS, "Y900-CAM: cpas poweron skip RT QoS idx=%d", i);
 				continue;
 			}
 			CAM_DBG(CAM_CPAS, "QOS settings for %s :",
@@ -1249,7 +1249,8 @@ static int cam_cpastop_qchannel_handshake(struct cam_hw_info *cpas_hw,
 	if (reg_indx == -1)
 		return -EINVAL;
 
-	pr_info("Y900-CAM: cpas qchannel %s enter nrt_only=%d num_q=%u rt_idx=%d nrt_idx=%d\n",
+	CAM_DBG(CAM_CPAS,
+		"Y900-CAM: cpas qchannel %s enter nrt_only=%d num_q=%u rt_idx=%d nrt_idx=%d",
 		power_on ? "START" : "STOP", soc_private->nrt_only_qchannel,
 		cpas_info->num_qchannel,
 		cpas_core->camnoc_info_idx[CAM_CAMNOC_HW_RT],
@@ -1259,7 +1260,7 @@ static int cam_cpastop_qchannel_handshake(struct cam_hw_info *cpas_hw,
 		 * Skip by actual CAMNOC register base, never by enum value i.
 		 */
 		if (cam_cpastop_skip_rt_camnoc(cpas_core, soc_private, i)) {
-			pr_info("Y900-CAM: cpas qchannel %s skip RT idx=%d\n",
+			CAM_DBG(CAM_CPAS, "Y900-CAM: cpas qchannel %s skip RT idx=%d",
 				power_on ? "START" : "STOP", i);
 			continue;
 		}

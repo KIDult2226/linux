@@ -1,0 +1,20 @@
+# Y900: strip systemd's uaccess tag from downstream ICP/IPE/OFE control V4L
+# nodes AFTER /usr/lib/udev/rules.d/70-uaccess.rules adds TAG+="uaccess" and
+# BEFORE /usr/lib/udev/rules.d/73-seat-late.rules queues RUN{builtin}+="uaccess".
+# Without this 71-* rule, 90-y900-cam-icp.rules runs too late and systemd-logind
+# grants an ACL (e.g. user:greeter:rw-) that turns 0600 root:root into 0660+.
+ACTION=="remove", GOTO="y900_cam_icp_no_uaccess_end"
+SUBSYSTEM!="video4linux", GOTO="y900_cam_icp_no_uaccess_end"
+KERNEL!="video*|v4l-subdev*", GOTO="y900_cam_icp_no_uaccess_end"
+
+ATTR{name}=="cam-req-mgr", GOTO="y900_cam_icp_no_uaccess"
+ATTR{name}=="cam_sync", GOTO="y900_cam_icp_no_uaccess"
+ATTR{name}=="cam-cpas", GOTO="y900_cam_icp_no_uaccess"
+ATTR{name}=="cam-icp0", GOTO="y900_cam_icp_no_uaccess"
+ATTR{name}=="cam-icp1", GOTO="y900_cam_icp_no_uaccess"
+GOTO="y900_cam_icp_no_uaccess_end"
+
+LABEL="y900_cam_icp_no_uaccess"
+TAG-="uaccess"
+
+LABEL="y900_cam_icp_no_uaccess_end"
