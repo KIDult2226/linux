@@ -4,6 +4,8 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/delay.h>
 #include <linux/build_bug.h>
 #include <linux/platform_device.h>
 #include <linux/of_platform.h>
@@ -295,6 +297,20 @@ static const struct of_device_id of_camera_bus_match_table[] = {
 	{} /* Empty terminated list */
 };
 
+static uint y900_cam_step_ms;
+module_param(y900_cam_step_ms, uint, 0644);
+MODULE_PARM_DESC(y900_cam_step_ms, "Y900 Phase1c bisect: msleep delay after each camera_main milestone");
+static int y900_cam_stop_stage;
+module_param(y900_cam_stop_stage, int, 0644);
+MODULE_PARM_DESC(y900_cam_stop_stage, "Y900 Phase1c bisect: stop stage 1=before populate, 2=after populate, 0=normal");
+
+void y900_cam_step_delay(void)
+{
+	if (y900_cam_step_ms)
+		msleep(y900_cam_step_ms);
+}
+EXPORT_SYMBOL_GPL(y900_cam_step_delay);
+
 static int cam_main_probe(struct platform_device *pdev)
 {
 	int rc;
@@ -305,6 +321,7 @@ static int cam_main_probe(struct platform_device *pdev)
 	pr_info("Y900-CAM: cam_main_probe start verify\n");
 	rc = camera_verify_submodules();
 	pr_info("Y900-CAM: cam_main_probe verify rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc)
 		goto end_init;
 
@@ -318,9 +335,11 @@ static int cam_main_probe(struct platform_device *pdev)
 		for (j = 0; j < num_inits; j++) {
 			pr_info("Y900-CAM: init %s[%u] begin\n",
 				submodule_table[i].name, j);
+			y900_cam_step_delay();
 			rc = submodule_table[i].component[j].init();
 			pr_info("Y900-CAM: init %s[%u] rc=%d\n",
 				submodule_table[i].name, j, rc);
+			y900_cam_step_delay();
 			if (rc) {
 				CAM_ERR(CAM_UTIL,
 					"%s module failure at %ps rc = %d",
@@ -333,16 +352,39 @@ static int cam_main_probe(struct platform_device *pdev)
 		}
 	}
 
+	if (y900_cam_stop_stage == 1) {
+		pr_info("Y900-CAM: stop_stage=1 unwind begin\n");
+		y900_cam_step_delay();
+		__camera_exit(ARRAY_SIZE(submodule_table), 0);
+		cam_debugfs_deinit();
+		pr_info("Y900-CAM: stop_stage=1 unwind done\n");
+		y900_cam_step_delay();
+		return -ECANCELED;
+	}
+
 	/* Populate all the parrent + child nodes here... */
 	pr_info("Y900-CAM: cam_main_probe of_platform_populate begin\n");
+	y900_cam_step_delay();
 	rc = of_platform_populate(node, of_camera_bus_match_table, NULL, &pdev->dev);
 	pr_info("Y900-CAM: cam_main_probe of_platform_populate rc=%d\n", rc);
+	y900_cam_step_delay();
+	if (y900_cam_stop_stage == 2) {
+		pr_info("Y900-CAM: stop_stage=2 unwind begin\n");
+		y900_cam_step_delay();
+		of_platform_depopulate(&pdev->dev);
+		__camera_exit(ARRAY_SIZE(submodule_table), 0);
+		cam_debugfs_deinit();
+		pr_info("Y900-CAM: stop_stage=2 unwind done\n");
+		y900_cam_step_delay();
+		return -ECANCELED;
+	}
 	if (rc) {
 		CAM_ERR(CAM_UTIL,"Camera main populate failed %d", rc);
 		goto end_init;
 	}
 	CAM_INFO(CAM_UTIL, "Spectra camera driver initialized rc : %d", rc);
 	pr_info("Y900-CAM: cam_main_probe done rc=%d\n", rc);
+	y900_cam_step_delay();
 
 
 end_init:

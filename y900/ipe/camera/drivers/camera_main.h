@@ -11,6 +11,8 @@
 #include <linux/i2c.h>
 #include <linux/component.h>
 
+void y900_cam_step_delay(void);
+
 extern struct platform_driver cam_sync_driver;
 extern struct platform_driver cam_smmu_driver;
 extern struct platform_driver cam_cpas_driver;

@@ -21,6 +21,8 @@
 #include "cam_mem_mgr_api.h"
 #include "cam_req_mgr_interface.h"
 
+extern void y900_cam_step_delay(void);
+
 #define CAM_CPAS_LOG_BUF_LEN      512
 #define CAM_CPAS_APPLY_TYPE_START  1
 #define CAM_CPAS_APPLY_TYPE_STOP   2
@@ -4839,19 +4841,31 @@ int cam_cpas_hw_probe(struct platform_device *pdev,
 	}
 
 	/* Need to vote first before enabling clocks */
+	pr_info("Y900-CAM: cpas_hw_probe vote_default_ahb_axi(true) begin\n");
+	y900_cam_step_delay();
 	rc = cam_cpas_util_vote_default_ahb_axi(cpas_hw, true);
+	pr_info("Y900-CAM: cpas_hw_probe vote_default_ahb_axi(true) rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc)
 		goto axi_cleanup;
 
+	pr_info("Y900-CAM: cpas_hw_probe soc_enable_resources begin\n");
+	y900_cam_step_delay();
 	rc = cam_cpas_soc_enable_resources(&cpas_hw->soc_info,
 		cpas_hw->soc_info.lowest_clk_level);
+	pr_info("Y900-CAM: cpas_hw_probe soc_enable_resources rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc) {
 		CAM_ERR(CAM_CPAS, "failed in soc_enable_resources, rc=%d", rc);
 		goto remove_default_vote;
 	}
 
+	pr_info("Y900-CAM: cpas_hw_probe get_hw_info begin\n");
+	y900_cam_step_delay();
 	if (internal_ops->get_hw_info) {
 		rc = internal_ops->get_hw_info(cpas_hw, &cpas_core->hw_caps);
+		pr_info("Y900-CAM: cpas_hw_probe get_hw_info rc=%d\n", rc);
+		y900_cam_step_delay();
 		if (rc) {
 			CAM_ERR(CAM_CPAS, "failed in get_hw_info, rc=%d", rc);
 			goto disable_soc_res;
@@ -4861,26 +4875,42 @@ int cam_cpas_hw_probe(struct platform_device *pdev,
 		goto disable_soc_res;
 	}
 
+	pr_info("Y900-CAM: cpas_hw_probe cam_cpas_hw_init begin\n");
+	y900_cam_step_delay();
 	rc = cam_cpas_hw_init(cpas_hw_intf->hw_priv,
 		&cpas_core->hw_caps, sizeof(struct cam_cpas_hw_caps));
+	pr_info("Y900-CAM: cpas_hw_probe cam_cpas_hw_init rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc)
 		goto disable_soc_res;
 
 	cpas_core->cam_subpart_info = &g_cam_cpas_camera_subpart_info;
 
+	pr_info("Y900-CAM: cpas_hw_probe get_subpart_info begin\n");
+	y900_cam_step_delay();
 	rc = cam_get_subpart_info(&soc_private->part_info, CAM_CPAS_CAMERA_INSTANCES);
+	pr_info("Y900-CAM: cpas_hw_probe get_subpart_info rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc) {
 		CAM_ERR(CAM_CPAS, "Failed to get subpart_info, rc = %d", rc);
 		goto disable_soc_res;
 	}
 
+	pr_info("Y900-CAM: cpas_hw_probe soc_disable_resources begin\n");
+	y900_cam_step_delay();
 	rc = cam_cpas_soc_disable_resources(&cpas_hw->soc_info, true, true);
+	pr_info("Y900-CAM: cpas_hw_probe soc_disable_resources rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc) {
 		CAM_ERR(CAM_CPAS, "failed in soc_disable_resources, rc=%d", rc);
 		goto remove_default_vote;
 	}
 
+	pr_info("Y900-CAM: cpas_hw_probe vote_default_ahb_axi(false) begin\n");
+	y900_cam_step_delay();
 	rc = cam_cpas_util_vote_default_ahb_axi(cpas_hw, false);
+	pr_info("Y900-CAM: cpas_hw_probe vote_default_ahb_axi(false) rc=%d\n", rc);
+	y900_cam_step_delay();
 	if (rc)
 		goto axi_cleanup;
 
