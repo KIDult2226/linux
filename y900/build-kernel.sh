@@ -74,16 +74,14 @@ else
 	echo "Y900 audio: private sp-bank.bin/sp-re.bin missing at $AUDIO_INPUTS; keeping in-tree q6apm"
 fi
 
-# Y900 IPE downstream camera driver (opt-in, rebuilt with the kernel release
-# so the module vermagic always matches uname -r).  The overlay is applied only
-# at runtime by y900-ipe; normal boot behavior is unchanged.
+# Y900 IPE downstream camera driver (rebuilt with the kernel release so the
+# module vermagic always matches uname -r).  Route D Phase 1 uses the static DT
+# include sm8750-lenovo-y900-camera-ipe.dtsi; cam_ovl is retired.
 printf '#define CAMERA_COMPILE_TIME "%s"\n#define CAMERA_COMPILE_HOST "y900"\n#define CAMERA_CC_VERSION "clang"\n' "$(date -u +%FT%TZ)" > y900/ipe/cam_generated_h
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 \
 	M="$ROOT/y900/ipe" CAMERA_KERNEL_ROOT="$ROOT/y900/ipe" CAMERA_ARCH=qcs9100 \
 	KCFLAGS="-Wno-error=format-truncation" modules
 install -Dm644 y900/ipe/camera_qcs9100.ko "$lib/extra/camera_qcs9100.ko"
-make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/ipe/cam-ovl" modules
-install -Dm644 y900/ipe/cam-ovl/cam_ovl.ko "$lib/extra/cam_ovl.ko"
 
 if command -v depmod >/dev/null; then
 	depmod -b "$stage" -ae -F System.map "$REL"
@@ -122,7 +120,23 @@ cp y900/npu/cdsp-session.sh y900/npu/fw.sha256 y900/npu/activate \
 cp y900/iris/activate.sh "$OUT/activate-iris.sh"
 cp y900/iris/tb522fu-iris-loom10.service "$OUT/"
 cp y900/camera/tb522fu-camera-loom10.service "$OUT/"
+cp y900/camera/60-persistent-v4l.rules y900/camera/90-y900-cam-icp.rules \
+	y900/camera/90-y900-cam-icp.conf "$OUT/"
+# Top-level firmware asset (standard /usr/lib/firmware/qcom/sm8750/lenovo/tb522fu
+# layout).  publish-host-kernel-release.sh only uploads top-level regular files.
+if [[ -n ${Y900_CAMERA_ICP_INPUTS:-} && -d $Y900_CAMERA_ICP_INPUTS ]]; then
+	fw_stage=$(mktemp -d /tmp/y900-cam-icp-fw.XXXXXX)
+	install -d "$fw_stage/usr/lib/firmware/qcom/sm8750/lenovo/tb522fu"
+	install -m644 "$Y900_CAMERA_ICP_INPUTS"/CAMERA_ICP.* \
+		"$fw_stage/usr/lib/firmware/qcom/sm8750/lenovo/tb522fu/"
+	tar --zstd --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+		-C "$fw_stage" -cf "$OUT/y900-camera-icp-fw.tar.zst" \
+		usr/lib/firmware/qcom/sm8750/lenovo/tb522fu
+	rm -rf "$fw_stage"
+fi
 cp y900/pm3/y900-pm3-read-pon y900/pm3/y900-pm3-pon.service "$OUT/"
+fw_sum_args=()
+[[ -f "$OUT/y900-camera-icp-fw.tar.zst" ]] && fw_sum_args+=(y900-camera-icp-fw.tar.zst)
 ( cd "$OUT"; sha256sum Image Image.gz .config initramfs.cpio.gz modules.tar.gz \
 	Module.symvers System.map sm8750-lenovo-y900-acm.dtb \
 	tb522fu-cdsp-enable.ko tb522fu-cdsp-enable.note \
@@ -130,6 +144,8 @@ cp y900/pm3/y900-pm3-read-pon y900/pm3/y900-pm3-pon.service "$OUT/"
 	tb522fu_aon_cam.ko tb522fu-aon-cam.service tb522fu-gaze-awake \
 	tb522fu_rear_capture.ko \
 	70-tb522fu-aon-cam.rules \
+	60-persistent-v4l.rules \
+	90-y900-cam-icp.rules 90-y900-cam-icp.conf \
 	cdsp-session.sh fw.sha256 activate activate.template install-npu-bundle.sh \
 	activate-iris.sh tb522fu-iris-loom10.service tb522fu-camera-loom10.service \
-	y900-pm3-read-pon y900-pm3-pon.service > SHA256SUMS; ls -lh; sha256sum -c SHA256SUMS )
+	y900-pm3-read-pon y900-pm3-pon.service "${fw_sum_args[@]}" > SHA256SUMS; ls -lh; sha256sum -c SHA256SUMS )

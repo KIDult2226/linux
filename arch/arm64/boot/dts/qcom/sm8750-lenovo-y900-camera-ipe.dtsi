@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Y900 (TB522FU) static downstream camera/ICP/IPE nodes (Route D Phase 1).
+ * Included from sm8750-lenovo-y900-acm.dts.
+ * Existing references use symbolic phandles; new phandles allocate after base
+ * nodes. cam_cpas uses qcom,nrt-only-qchannel (NRT-only CAMNOC handshake).
+ * Phase 4 placeholders (icp1/ofe + bus nodes) are status = "disabled".
+ */
+#include <dt-bindings/clock/qcom,sm8750-camcc.h>
+#include <dt-bindings/clock/qcom,sm8750-gcc.h>
+
+&soc {
+			camera_main: qcom,camera {
+				phandle = <0x500>;
+				compatible = "qcom,camera";
+				#address-cells = <2>;
+				#size-cells = <2>;
+				ranges;
+				status = "okay";
+
+				/* Overlay-local carveout node: same region as base
+				 * /reserved-memory/camera@9b300000 (kept reserved by base DTB).
+				 */
+
+				cam_req_mgr: qcom,cam-req-mgr {
+					phandle = <0x501>;
+					compatible = "qcom,cam-req-mgr";
+					status = "okay";
+				};
+
+				cam_sync: qcom,cam-sync {
+					phandle = <0x502>;
+					compatible = "qcom,cam-sync";
+					status = "okay";
+				};
+
+				cam_cpas_opp_table: opp-table-cpas {
+					phandle = <0x503>;
+					compatible = "operating-points-v2";
+					opp-200000000 { opp-hz = /bits/ 64 <200000000>; };
+					opp-300000000 { opp-hz = /bits/ 64 <300000000>; };
+					opp-400000000 { opp-hz = /bits/ 64 <400000000>; };
+				};
+
+				cam_icp0_opp_table: opp-table-icp0 {
+					phandle = <0x504>;
+					compatible = "operating-points-v2";
+					opp-300000000 { opp-hz = /bits/ 64 <300000000>; };
+					opp-400000000 { opp-hz = /bits/ 64 <400000000>; };
+					opp-480000000 { opp-hz = /bits/ 64 <480000000>; };
+					opp-600000000 { opp-hz = /bits/ 64 <600000000>; };
+				};
+
+				cam_ipe0_opp_table: opp-table-ipe0 {
+					phandle = <0x505>;
+					compatible = "operating-points-v2";
+					opp-332500000 { opp-hz = /bits/ 64 <332500000>; };
+					opp-475000000 { opp-hz = /bits/ 64 <475000000>; };
+					opp-575000000 { opp-hz = /bits/ 64 <575000000>; };
+					opp-675000000 { opp-hz = /bits/ 64 <675000000>; };
+					opp-825000000 { opp-hz = /bits/ 64 <825000000>; };
+				};
+
+				cam_smmu: qcom,cam-smmu {
+					phandle = <0x506>;
+					compatible = "qcom,msm-cam-smmu", "simple-bus";
+					#address-cells = <2>;
+					#size-cells = <2>;
+					need_shared_buffer_padding;
+					force_cache_allocs;
+					expanded_memory;
+					status = "okay";
+
+					msm_cam_smmu_icp: msm_cam_smmu_icp {
+						phandle = <0x507>;
+						compatible = "qcom,msm-cam-smmu-cb";
+						cam-smmu-label = "icp", "icp1";
+						multiple-same-region-clients = "icp", "icp1";
+						multiple-client-devices;
+						dma-coherent;
+						qcom,iommu-faults = "stall-disable", "non-fatal";
+						iommus = <&apps_smmu 0x1820 0x00 &apps_smmu 0x1800 0xc0 &apps_smmu 0x1980 0x00>;
+						memory-region = <&cam_smmu_icp_resv_region>;
+
+						cam_smmu_icp_resv_region: cam_smmu_icp_resv_region {
+							phandle = <0x508>;
+							iommu-addresses = <&msm_cam_smmu_icp 0x00 0x00 0x00 0xf1600000>;
+						};
+
+						iova-mem-map {
+							iova-mem-region-shared1 {
+								status = "okay";
+								iova-region-id = <0x01>;
+								iova-region-len = <0x00 0x38400000>;
+								iova-region-start = <0x00 0x80e00000>;
+								iova-region-name = "shared";
+							};
+
+							iova-mem-region-shared2 {
+								status = "okay";
+								iova-region-id = <0x01>;
+								iova-region-len = <0x00 0x38400000>;
+								iova-region-start = <0x00 0xb9200000>;
+								iova-region-name = "shared";
+							};
+
+							iova-mem-region-fwuncached-region1 {
+								status = "okay";
+								subregion_support;
+								iova-region-id = <0x06>;
+								iova-region-len = <0x00 0x500000>;
+								iova-region-start = <0x00 0x80400000>;
+								iova-region-name = "fw_uncached";
+
+								iova-mem-region-generic-region {
+									iova-region-id = <0x00>;
+									iova-region-len = <0x00 0x200000>;
+									iova-region-start = <0x00 0x80500000>;
+									iova-region-name = "icp_hfi";
+								};
+
+								iova-mem-region-global-sync-region {
+									phy-addr = <0x82600000>;
+									iova-region-id = <0x03>;
+									iova-region-len = <0x00 0x100000>;
+									iova-region-start = <0x00 0x80400000>;
+									iova-region-name = "global_sync";
+								};
+							};
+
+							iova-mem-region-fwuncached-region2 {
+								status = "okay";
+								subregion_support;
+								iova-region-id = <0x06>;
+								iova-region-len = <0x00 0x500000>;
+								iova-region-start = <0x00 0x80900000>;
+								iova-region-name = "fw_uncached";
+
+								iova-mem-region-generic-region {
+									iova-region-id = <0x00>;
+									iova-region-len = <0x00 0x200000>;
+									iova-region-start = <0x00 0x80a00000>;
+									iova-region-name = "icp_hfi";
+								};
+
+								iova-mem-region-global-sync-region {
+									phy-addr = <0x82600000>;
+									iova-region-id = <0x03>;
+									iova-region-len = <0x00 0x100000>;
+									iova-region-start = <0x00 0x80900000>;
+									iova-region-name = "global_sync";
+								};
+							};
+
+							iova-mem-device-region {
+								status = "okay";
+								subregion_support;
+								iova-region-id = <0x07>;
+								iova-region-len = <0x00 0x300000>;
+								iova-region-start = <0x00 0x80100000>;
+								iova-region-name = "device";
+
+								iova-mem-region-synx-hwmutex {
+									phy-addr = <0x01f4a000>;
+									iova-region-id = <0x01>;
+									iova-region-len = <0x00 0x1000>;
+									iova-region-start = <0x00 0x80100000>;
+									iova-region-name = "synx_hwmutex";
+								};
+
+								iova-mem-region-ipc-hwmutex {
+									phy-addr = <0x01f4b000>;
+									iova-region-id = <0x02>;
+									iova-region-len = <0x00 0x1000>;
+									iova-region-start = <0x00 0x80101000>;
+									iova-region-name = "ipc_hwmutex";
+								};
+
+								iova-mem-region-global_cntr {
+									phy-addr = <0x0c220000>;
+									iova-region-id = <0x04>;
+									iova-region-len = <0x00 0x1000>;
+									iova-region-start = <0x00 0x80102000>;
+									iova-region-name = "global_cntr";
+								};
+
+								iova-mem-region-llcc-register {
+									phy-addr = <0x26c00000>;
+									iova-region-id = <0x05>;
+									iova-region-len = <0x00 0x200000>;
+									iova-region-start = <0x00 0x80103000>;
+									iova-region-name = "llcc-register";
+								};
+							};
+
+							iova-mem-region-io {
+								status = "okay";
+								iova-region-id = <0x03>;
+								iova-region-len = <0x0f 0xea00000>;
+								iova-region-start = <0x00 0xf1600000>;
+								iova-region-name = "io";
+							};
+
+							iova-mem-qdss-region {
+								status = "okay";
+								qdss-phy-addr = <0x37790000>;
+								iova-region-id = <0x05>;
+								iova-region-len = <0x00 0x100000>;
+								iova-region-start = <0x00 0x80000000>;
+								iova-region-name = "qdss";
+							};
+						};
+					};
+
+					msm_cam_smmu_secure: msm_cam_smmu_secure {
+						phandle = <0x509>;
+						compatible = "qcom,msm-cam-smmu-cb";
+						cam-smmu-label = "cam-secure";
+						qcom,secure-cb;
+						status = "okay";
+					};
+				};
+
+					cam_cpas: qcom,cam-cpas@ac13000 {
+						phandle = <0x50a>;
+					compatible = "qcom,cam-cpas";
+					arch-compat = "cpas_top";
+					label = "cpas";
+					cell-index = <0>;
+					status = "okay";
+					operating-points-v2 = <&cam_cpas_opp_table>;
+
+					reg-names = "cam_cpas_top", "cam_camnoc_nrt",
+						    "cam_camnoc_rt", "cam_rpmh",
+						    "cam_cesta";
+					reg = <0x00 0x0ac04000 0x00 0x1000>,
+					      <0x00 0x0ac62000 0x00 0x9200>,
+					      <0x00 0x0ad90000 0x00 0x9000>,
+					      <0x00 0x0bbf0000 0x00 0x1f00>,
+					      <0x00 0x0adcb000 0x00 0x5000>;
+					reg-cam-base = <0x4000 0x62000 0x190000 0xbbf0000 0xadcb000>;
+					interrupts = <0x00 0x115 0x01 0x00 0x10f 0x01>;
+					interrupt-names = "cpas_camnoc_rt",
+							  "cpas_camnoc_nrt";
+
+					power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
+					client-id-based;
+					client-names = "csiphy0", "csiphy1", "csiphy2",
+						       "csiphy3", "csiphy4", "csiphy5",
+						       "cci0", "cci1", "cci2",
+						       "csid0", "csid1", "csid2",
+						       "csid3", "csid4", "ife0",
+						       "ife1", "ife2", "ife3",
+						       "ife4", "ipe0", "rt-cdm0",
+						       "rt-cdm1", "rt-cdm2", "rt-cdm3",
+						       "rt-cdm4", "cam-cdm-intf0",
+						       "icp0", "icp1", "ofe0",
+						       "cre0", "jpeg-dma0", "jpeg-enc0",
+						       "jpeg-dma1", "jpeg-enc1",
+						       "tpg13", "tpg14", "tpg15";
+					cam-icc-path-names = "cam_ahb";
+					interconnects = <&gem_noc 0x02 0x03 &config_noc 0x03 0x03
+					                   &mmss_noc 0x03 0x07 &mc_virt 0x01 0x07
+					                   &mmss_noc 0x01 0x07 &mc_virt 0x01 0x07>;
+					interconnect-names = "cam_ahb", "cam_sf_0", "cam_sf_icp";
+					cam-ahb-num-cases = <0x08>;
+					cam-ahb-bw-KBps =
+						<0x00 0x00 0x00 0x12c00 0x00 0x12c00
+						 0x00 0x249f0 0x00 0x249f0 0x00 0x493e0
+						 0x00 0x493e0 0x00 0x493e0>;
+					camnoc-bus-width = <0x20>;
+					camnoc-axi-clk-bw-margin-perc = <0x14>;
+					camnoc-axi-min-ib-bw = <0xb2d05e00>;
+					control-camnoc-axi-clk;
+					qcom,nrt-only-qchannel;
+					src-clock-name = "camnoc_rt_axi_clk_src";
+					clock-cntl-level = "suspend", "lowsvsd1",
+							    "lowsvs", "svs", "svs_l1",
+							    "nominal", "nominal_l1", "turbo";
+					clock-rates = <0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x35dac3c 0x00 0x00 0x00 0xcb73555 0x00 0xbebc200 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x4c4b400 0x00 0x00 0x00 0x11e1a300 0x00 0x11e1a300 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x4c4b400 0x00 0x00 0x00 0x11e1a300 0x00 0x17d78400 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x4c4b400 0x00 0x00 0x00 0x11e1a300 0x00 0x17d78400 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x4c4b400 0x00 0x00 0x00 0x17d78400 0x00 0x17d78400 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x4c4b400 0x00 0x00 0x00 0x17d78400 0x00 0x17d78400 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x4c4b400 0x00 0x00 0x00 0x17d78400 0x00 0x17d78400 0x00 0x00 0x00 0x00 0x00>;
+					clocks = <&gcc 0x06 &gcc 0x07 &gcc 0x08
+						  &camcc 0x69 &camcc 0x00 &camcc 0x19 &camcc 0x33
+						  &camcc 0x35 &camcc 0x01 &camcc 0x0a &camcc 0x09
+						  &camcc 0x03 &camcc 0x34 &camcc 0x54 &camcc 0x66>;
+					clock-names = "gcc_ahb_clk", "gcc_axi_hf_clk",
+						      "gcc_axi_sf_clk",
+						      "cam_cc_slow_ahb_clk_src",
+						      "cpas_ahb_clk",
+						      "cpas_core_ahb_clk",
+						      "cam_cc_drv_ahb_clk",
+						      "cam_cc_fast_ahb_clk_src",
+						      "cam_cc_top_fast_ahb_clk",
+						      "camnoc_rt_axi_clk_src",
+						      "camnoc_rt_axi_clk",
+						      "camnoc_nrt_axi_clk",
+						      "cam_cc_drv_xo_clk",
+						      "cam_cc_pll0",
+						      "cam_cc_qdss_debug_xo_clk";
+
+					camera-bus-nodes {
+						level3-nodes {
+							level-index = <3>;
+
+							level3_nrt0_rd_wr_sum: level3-nrt0-rd-wr-sum {
+								phandle = <0x50b>;
+								cell-index = <0>;
+								node-name = "level3-nrt0-rd-wr-sum";
+								traffic-merge-type = <0>;
+								qcom,axi-port-mnoc {
+									cam-icc-path-names = "cam_sf_0";
+								};
+							};
+
+							level3_nrt1_rd_wr_sum: level3-nrt1-rd-wr-sum {
+								phandle = <0x50c>;
+								cell-index = <1>;
+								node-name = "level3-nrt1-rd-wr-sum";
+								traffic-merge-type = <0>;
+								qcom,axi-port-mnoc {
+									cam-icc-path-names = "cam_sf_icp";
+								};
+							};
+						};
+
+						level2-nodes {
+							level-index = <2>;
+							camnoc-max-needed;
+
+							level2_nrt_wr: level2-nrt-wr {
+								phandle = <0x50d>;
+								cell-index = <2>;
+								node-name = "level2-nrt-wr";
+								traffic-merge-type = <1>;
+								parent-node = <&level3_nrt0_rd_wr_sum>;
+							};
+
+							level2_nrt_rd: level2-nrt-rd {
+								phandle = <0x50e>;
+								cell-index = <3>;
+								node-name = "level2-nrt-rd";
+								traffic-merge-type = <1>;
+								parent-node = <&level3_nrt0_rd_wr_sum>;
+							};
+
+							level2_icp_rd: level2-icp-rd {
+								phandle = <0x50f>;
+								cell-index = <4>;
+								node-name = "level2-icp-rd";
+								bus-width-factor = <4>;
+								traffic-merge-type = <0>;
+								parent-node = <&level3_nrt1_rd_wr_sum>;
+							};
+						};
+
+						level1-nodes {
+							level-index = <1>;
+
+							level1_nrt2_wr: level1-nrt2-wr {
+								phandle = <0x510>;
+								cell-index = <9>;
+								node-name = "level1-nrt2-wr";
+								traffic-merge-type = <0>;
+								parent-node = <&level2_nrt_wr>;
+								status = "disabled";
+							};
+
+							level1_nrt4_rd: level1-nrt4-rd {
+								phandle = <0x511>;
+								cell-index = <10>;
+								node-name = "level1-nrt4-rd";
+								traffic-merge-type = <0>;
+								parent-node = <&level2_nrt_rd>;
+								status = "disabled";
+							};
+
+							level1_nrt3_wr: level1-nrt3-wr {
+								phandle = <0x512>;
+								cell-index = <11>;
+								node-name = "level1-nrt3-wr";
+								traffic-merge-type = <0>;
+								parent-node = <&level2_nrt_rd>;
+								status = "disabled";
+							};
+						};
+
+						level0-nodes {
+							level-index = <0>;
+
+							ipe0_all_wr: ipe0-all-wr {
+								phandle = <0x513>;
+								cell-index = <5>;
+								parent-node = <&level2_nrt_wr>;
+								constituent-paths = <0x22 0x23 0x24 0x25>;
+								traffic-data = <0x100>;
+								traffic-transaction-type = <1>;
+								client-name = "ipe0";
+								node-name = "ipe0-all-wr";
+							};
+
+							ipe0_ref_rd: ipe0-ref-rd {
+								phandle = <0x514>;
+								cell-index = <6>;
+								parent-node = <&level2_nrt_rd>;
+								traffic-data = <0x21>;
+								traffic-transaction-type = <0>;
+								client-name = "ipe0";
+								node-name = "ipe0-ref-rd";
+							};
+
+							ipe0_in_rd: ipe0-in-rd {
+								phandle = <0x515>;
+								cell-index = <7>;
+								parent-node = <&level2_nrt_rd>;
+								traffic-data = <0x20>;
+								traffic-transaction-type = <0>;
+								client-name = "ipe0";
+								node-name = "ipe0-in-rd";
+							};
+
+							icp0_all_rd: icp0-all-rd {
+								phandle = <0x516>;
+								cell-index = <8>;
+								parent-node = <&level2_icp_rd>;
+								traffic-data = <0x100>;
+								traffic-transaction-type = <0>;
+								client-name = "icp0";
+								node-name = "icp0-all-rd";
+							};
+							icp1_all_rd: icp1-all-rd {
+								phandle = <0x517>;
+								cell-index = <12>;
+								parent-node = <&level2_icp_rd>;
+								traffic-data = <0x100>;
+								traffic-transaction-type = <0>;
+								client-name = "icp1";
+								node-name = "icp1-all-rd";
+								status = "disabled";
+							};
+
+							ofe0_linear_wr: ofe0-linear-wr {
+								phandle = <0x518>;
+								cell-index = <13>;
+								parent-node = <&level1_nrt2_wr>;
+								constituent-paths = <0xa7 0xa8 0xa9 0xaa 0xab>;
+								traffic-data = <0x100>;
+								traffic-transaction-type = <1>;
+								client-name = "ofe0";
+								node-name = "ofe0-linear-wr";
+								status = "disabled";
+							};
+
+							ofe0_in_rd: ofe0-in-rd {
+								phandle = <0x519>;
+								cell-index = <14>;
+								parent-node = <&level1_nrt4_rd>;
+								constituent-paths = <0xa0 0xa1 0xa2>;
+								traffic-data = <0x100>;
+								traffic-transaction-type = <0>;
+								client-name = "ofe0";
+								node-name = "ofe0-in-rd";
+								status = "disabled";
+							};
+
+							ofe0_ubwc_wr: ofe0-ubwc-wr {
+								phandle = <0x51a>;
+								cell-index = <15>;
+								parent-node = <&level1_nrt3_wr>;
+								constituent-paths = <0xa3 0xa4 0xa5 0xa6>;
+								traffic-data = <0x100>;
+								traffic-transaction-type = <1>;
+								client-name = "ofe0";
+								node-name = "ofe0-ubwc-wr";
+								status = "disabled";
+							};
+
+						};
+					};
+				};
+
+				cam_icp0: qcom,cam-icp0 {
+					phandle = <0x51b>;
+					compatible = "qcom,cam-icp0";
+					cell-index = <0>;
+					status = "okay";
+					icp_use_pil;
+					icp_pc_en;
+					synx_signaling_en;
+					num-ipe = <1>;
+					num-icp = <1>;
+					compat-hw-name = "qcom,icp0", "qcom,ipe0";
+				};
+
+				cam_icp0_hw: qcom,icp0@ac05000 {
+					phandle = <0x51c>;
+					compatible = "qcom,cam-icp_v2_1";
+					cell-index = <0>;
+					status = "okay";
+					operating-points-v2 = <&cam_icp0_opp_table>;
+					fw-pas-id = <0x21>;
+					fw_name = "qcom/sm8750/lenovo/tb522fu/CAMERA_ICP";
+					memory-region = <&camera_mem>;
+					power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
+					reg-names = "icp_csr", "icp_wd0";
+					reg = <0x00 0x0ac06000 0x00 0x1000>,
+					      <0x00 0x0ac09000 0x00 0x1000>;
+					reg-cam-base = <0x6000 0x9000>;
+					interrupts = <0x00 0x1cf 0x01>;
+					interrupt-names = "icp";
+					nrt-device;
+					qos-val = <0x808>;
+					ubwc-ipe-write-cfg = <0x1620f 0x1620f>;
+					ubwc-ipe-fetch-cfg = <0x3f083 0x3f083>;
+					src-clock-name = "icp_clk_src";
+					clock-cntl-level = "lowsvsd1", "lowsvs", "svs",
+							    "svs_l1", "nominal", "turbo";
+					clock-rates = <0x00 0x11e1a300 0x00 0x00 0x00 0x17d78400 0x00 0x00 0x00 0x1c9c3800 0x00 0x00 0x00 0x23c34600 0x00 0x00 0x00 0x23c34600 0x00 0x00 0x00 0x23c34600 0x00 0x00>;
+					clocks = <&camcc 0x37 &camcc 0x39 &camcc 0x38 &camcc 0x66>;
+					clock-names = "icp_ahb_clk", "icp_clk_src",
+						       "icp_clk", "camcc_debug_clk";
+					icp-version = <0x201>;
+				};
+
+				cam_ipe0: qcom,ipe0@ac42000 {
+					phandle = <0x51d>;
+					compatible = "qcom,cam-ipe680";
+					cell-index = <0>;
+					status = "okay";
+					operating-points-v2 = <&cam_ipe0_opp_table>;
+					power-domains = <&camcc CAM_CC_IPE_0_GDSC>;
+					reg-names = "ipe0_top";
+					reg = <0x00 0x0ac42000 0x00 0x18000>;
+					reg-cam-base = <0x42000>;
+					nrt-device;
+					src-clock-name = "ipe_nps_clk_src";
+					clock-cntl-level = "lowsvsd1", "lowsvs", "svs",
+							    "svs_l1", "nominal", "turbo";
+					clock-rates = <0x00 0x00 0x00 0x13d18c20 0x00 0x00 0x00 0x00 0x00 0x00 0x1c4fecc0 0x00 0x00 0x00 0x00 0x00 0x00 0x2245cdc0 0x00 0x00 0x00 0x00 0x00 0x00 0x283baec0 0x00 0x00 0x00 0x00 0x00 0x00 0x312c8040 0x00 0x00 0x00 0x00 0x00 0x00 0x312c8040 0x00 0x00 0x00>;
+					clocks = <&camcc 0x43 &camcc 0x46 &camcc 0x48
+						  &camcc 0x45 &camcc 0x44 &camcc 0x47
+						  &camcc 0x05>;
+					clock-names = "ipe_nps_ahb_clk",
+						      "ipe_nps_fast_ahb_clk",
+						      "ipe_pps_fast_ahb_clk",
+						      "ipe_nps_clk_src",
+						      "ipe_nps_clk",
+						      "ipe_pps_clk",
+						      "cam_cc_camnoc_nrt_ipe_nps_clk";
+				};
+
+				cam_icp1: qcom,cam-icp1 {
+					phandle = <0x51e>;
+					cell-index = <1>;
+					status = "disabled";
+					compatible = "qcom,cam-icp1";
+					ipe_bps_pc_en;
+					icp_use_pil;
+					icp_pc_en;
+					num-ofe = <1>;
+					num-icp = <1>;
+					compat-hw-name = "qcom,icp1", "qcom,ofe";
+				};
+
+				cam_icp1_hw: qcom,icp1@ac150000 {
+					phandle = <0x51f>;
+					cell-index = <1>;
+					status = "disabled";
+					compatible = "qcom,cam-icp_v2_1";
+					operating-points-v2 = <&cam_icp0_opp_table>;
+					fw-pas-id = <0x32>;
+					fw_name = "qcom/sm8750/lenovo/tb522fu/CAMERA_ICP_1";
+					memory-region = <&camera_2_mem>;
+					power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
+					reg-names = "icp_csr", "icp_wd0";
+					reg = <0x00 0x0ac16000 0x00 0x1000>, <0x00 0x0ac19000 0x00 0x1000>;
+					reg-cam-base = <0x16000 0x19000>;
+					interrupts = <0x00 0x291 0x01>;
+					interrupt-names = "icp1";
+					nrt-device;
+					qos-val = <0x808>;
+					ubwc-ofe-write-cfg = <0x1620f 0x1620f>;
+					ubwc-ofe-fetch-cfg = <0x3f083 0x3f083>;
+					src-clock-name = "icp_1_clk_src";
+					clock-cntl-level = "lowsvsd1", "lowsvs", "svs", "svs_l1", "nominal", "turbo";
+					clock-rates = <0x00 0x11e1a300 0x00 0x00 0x00 0x17d78400 0x00 0x00 0x00 0x1c9c3800 0x00 0x00 0x00 0x23c34600 0x00 0x00 0x00 0x23c34600 0x00 0x00 0x00 0x23c34600 0x00 0x00>;
+					clocks = <&camcc CAM_CC_ICP_1_AHB_CLK>, <&camcc CAM_CC_ICP_1_CLK_SRC>, <&camcc CAM_CC_ICP_1_CLK>, <&camcc CAM_CC_QDSS_DEBUG_XO_CLK>;
+					clock-names = "icp_1_ahb_clk", "icp_1_clk_src", "icp_1_clk", "camcc_debug_clk";
+					icp-version = <0x201>;
+				};
+
+				cam_ofe: qcom,ofe@ac2a000 {
+					phandle = <0x520>;
+					cell-index = <0>;
+					status = "disabled";
+					compatible = "qcom,cam-ofe";
+					power-domains = <&camcc CAM_CC_OFE_GDSC>;
+					nrt-device;
+					src-clock-name = "ofe_clk_src";
+					clock-cntl-level = "lowsvsd1", "lowsvs", "svs", "svs_l1", "nominal", "turbo";
+					clock-rates = <0x00 0x00 0x1431ad80 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x1cd94100 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x22eda680 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x29020c00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x3220a440 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x3220a440 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00>;
+					clocks = <&camcc CAM_CC_CAMNOC_NRT_OFE_ANCHOR_CLK>, <&camcc CAM_CC_CAMNOC_NRT_OFE_HDR_CLK>, <&camcc CAM_CC_OFE_CLK_SRC>, <&camcc CAM_CC_OFE_MAIN_CLK>, <&camcc CAM_CC_CAMNOC_NRT_OFE_MAIN_CLK>, <&camcc CAM_CC_OFE_AHB_CLK>, <&camcc CAM_CC_OFE_ANCHOR_CLK>, <&camcc CAM_CC_OFE_ANCHOR_FAST_AHB_CLK>, <&camcc CAM_CC_OFE_HDR_FAST_AHB_CLK>, <&camcc CAM_CC_OFE_HDR_CLK>, <&camcc CAM_CC_OFE_MAIN_FAST_AHB_CLK>;
+					clock-names = "camnoc_nrt_ofe_anchor", "camnoc_nrt_ofe_hdr", "ofe_clk_src", "ofe_main_clk", "camnoc_nrt_ofe_main_clk", "ofe_ahb_clk", "ofe_anchor_clk", "ofe_anchor_fast_ahb", "ofe_hdr_fast_ahb", "ofe_hdr_clk", "ofe_main_fast_ahb";
+					reg-names = "ofe0_top";
+					reg = <0x00 0x0ac2a000 0x00 0x18000>;
+					reg-cam-base = <0x2a000>;
+				};
+
+			};
+};
+
+&camera_mem {
+	phandle = <0x521>;
+};
+
+&camera_2_mem {
+	phandle = <0x522>;
+};

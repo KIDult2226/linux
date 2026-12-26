@@ -1,0 +1,21 @@
+# Y900: hide downstream ICP/IPE control V4L nodes from generic consumers
+# (v4l_id/PipeWire/WirePlumber/Mesa).  The paired /etc/udev/rules.d/
+# 60-persistent-v4l.rules override skips v4l_id before it can open them.
+SUBSYSTEM!="video4linux", GOTO="y900_cam_icp_end"
+KERNEL!="video*|v4l-subdev*", GOTO="y900_cam_icp_end"
+
+ATTR{name}=="cam-req-mgr", GOTO="y900_cam_icp_hide"
+ATTR{name}=="cam_sync", GOTO="y900_cam_icp_hide"
+ATTR{name}=="cam-cpas", GOTO="y900_cam_icp_hide"
+ATTR{name}=="cam-icp0", GOTO="y900_cam_icp_hide"
+ATTR{name}=="cam-icp1", GOTO="y900_cam_icp_hide"
+GOTO="y900_cam_icp_end"
+
+LABEL="y900_cam_icp_hide"
+ENV{ID_V4L_PRODUCT}=""
+ENV{ID_V4L_CAPABILITIES}=""
+TAG-="uaccess"
+MODE="0600"
+GROUP="root"
+
+LABEL="y900_cam_icp_end"

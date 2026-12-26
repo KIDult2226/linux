@@ -1398,6 +1398,8 @@ parse_ahb_table:
 
 	soc_private->control_camnoc_axi_clk = of_property_read_bool(of_node,
 		"control-camnoc-axi-clk");
+	soc_private->nrt_only_qchannel = of_property_read_bool(of_node,
+		"qcom,nrt-only-qchannel");
 
 	if (soc_private->control_camnoc_axi_clk == true) {
 		rc = of_property_read_u32(of_node, "camnoc-bus-width",

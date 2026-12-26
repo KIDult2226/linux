@@ -1219,6 +1219,13 @@ static int cam_cpastop_qchannel_handshake(struct cam_hw_info *cpas_hw,
 		return -EINVAL;
 
 	for (i = 0; i < cpas_info->num_qchannel; i++) {
+		/* On Y900 (TITAN 980 CPAS) the downstream camera stack owns only
+		 * the NRT side; the RT pair belongs to the mainline camss/ISP path.
+		 * Do not issue the RT qchannel handshake from this driver.
+		 */
+		if (soc_private->nrt_only_qchannel &&
+		    i == CAM_CAMNOC_HW_RT && cpas_info->num_qchannel > 1)
+			continue;
 		qchannel_info = cpas_info->qchannel_info[i];
 
 		if (!icp_clk_enabled) {

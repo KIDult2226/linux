@@ -34,3 +34,29 @@ Also add Kconfig/DT? No kernel config change is required; `cam_ovl` applies the
 pcoff overlay at insmod time (same runtime opt-in path as trace33). Keep
 `y900/ipe` out of the default in-tree build; it is only built explicitly by the
 snippet so normal kernel boot is unaffected.
+
+
+## Route D Phase 1 (static DT, 2026-12-26)
+
+`sm8750-lenovo-y900-camera-ipe.dtsi` is now included statically by
+`sm8750-lenovo-y900-acm.dts`; `cam_ovl.ko` is retired and not built by
+`y900/build-kernel.sh`.  `build-kernel.sh` installs only
+`camera_qcs9100.ko` into `extra/`.
+
+- DT provides `cam_req_mgr`/`cam_sync`/`cam_smmu`/`cam_cpas`/`cam_icp0`/
+  `cam_icp0_hw`/`cam_ipe0`, with `qcom,nrt-only-qchannel` on `cam_cpas` and
+  disabled Phase 4 placeholders for `cam_icp1`/`cam_ofe`.
+- Driver fixes: CPAS TITAN980 skips RT qchannel when
+  `qcom,nrt-only-qchannel`; shared CAMNOC AXI clock floor 200 MHz; IPCLite TOC
+  magic check/preserve; OFE genpd hwmode handling; `y900_ipe_poll` default 0.
+- Companion files: `y900/camera/90-y900-cam-icp.rules` (hide control V4L nodes
+  from generic userspace discovery), `y900/camera/90-y900-cam-icp.conf`
+  (`options camera_qcs9100 skip_boot_icp_pc=1 y900_ipe_poll=0
+  y900_ipe_reset_init=0`).
+- Firmware must be installed at
+  `/lib/firmware/qcom/sm8750/lenovo/tb522fu/CAMERA_ICP.*`; private firmware is
+  not stored in the public tree (`Y900_CAMERA_ICP_INPUTS` optional staging in
+  `build-kernel.sh`).
+- Verification: `uart`/`camera-ipe` host scripts under
+  `private/build/tb522fu-loom7/cp91/camera-ipe-spike/` plus
+  `y900/camera/check-ipe-phandles.sh`.

@@ -3437,6 +3437,25 @@ static int y900_ipclite_init_toc(void)
 	if (!base)
 		return -ENOMEM;
 
+	/* Magic checksum over all 12 header words (also used to detect an
+	 * already-valid TOC owned by CDSP/EVA instead of overwriting it). */
+	hdr[0] = 0;
+	hdr[1] = 1;
+	hdr[2] = 1;
+	hdr[3] = 0;
+	hdr[4] = 0x3;
+	hdr[5] = 0;
+	for (i = 1; i < ARRAY_SIZE(hdr); i++)
+		hdr[0] ^= hdr[i];
+	hdr[0] = ~hdr[0];
+
+	if (readl(base) == hdr[0]) {
+		CAM_INFO(CAM_ICP, "[ICP-TRACE] IPCLite TOC already valid magic=0x%x; keep existing\n",
+			hdr[0]);
+		iounmap(base);
+		return 0;
+	}
+
 	memset(base, 0, Y900_IPCLITE_MEM_SIZE);
 
 	/* TOC data offsets (Qualcomm ipclite TOC v1 layout). */
@@ -3488,20 +3507,15 @@ static int y900_ipclite_init_toc(void)
 		y900_ipclite_wr32(base, poff + 0x1c, 0);
 	}
 
-	/* Magic checksum over all 12 header words. */
-	hdr[0] = 0;
-	hdr[1] = 1;
-	hdr[2] = 1;
-	hdr[3] = 0;
-	hdr[4] = 0x3;
-	hdr[5] = 0;
-	for (i = 1; i < ARRAY_SIZE(hdr); i++)
-		hdr[0] ^= hdr[i];
-	hdr[0] = ~hdr[0];
-
 	for (i = 0; i < ARRAY_SIZE(hdr); i++)
 		y900_ipclite_wr32(base, i * 4, hdr[i]);
 	wmb();
+	if (readl(base) != hdr[0]) {
+		CAM_ERR(CAM_ICP, "[ICP-TRACE] IPCLite TOC magic verify failed want=0x%x got=0x%x\n",
+			hdr[0], readl(base));
+		iounmap(base);
+		return -EIO;
+	}
 	iounmap(base);
 
 	CAM_INFO(CAM_ICP, "[ICP-TRACE] IPCLite TOC initialized phys=0x%llx magic=0x%x entries=%u\n",

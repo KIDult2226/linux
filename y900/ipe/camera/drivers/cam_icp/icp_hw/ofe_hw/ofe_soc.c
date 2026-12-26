@@ -7,11 +7,33 @@
 #include <linux/io.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <media/cam_defs.h>
 #include <media/cam_icp.h>
 #include "ofe_soc.h"
 #include "cam_soc_util.h"
 #include "cam_debug_util.h"
+
+static int cam_ofe_set_genpd_hwmode(struct cam_hw_soc_info *soc_info,
+	bool enable)
+{
+	int i, rc = 0;
+
+	for (i = 0; i < soc_info->num_genpd; i++) {
+		struct device *pd_dev = (soc_info->num_genpd == 1) ?
+			soc_info->dev : soc_info->genpd[i];
+
+		if (!pd_dev)
+			continue;
+		rc = dev_pm_genpd_set_hwmode(pd_dev, enable);
+		CAM_INFO(CAM_PERF,
+			"[ICP-TRACE] OFE genpd hwmode dev=%s enable=%d rc=%d\n",
+			dev_name(soc_info->dev), enable, rc);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
 
 static int cam_ofe_get_dt_properties(struct cam_hw_soc_info *soc_info)
 {
@@ -118,12 +140,22 @@ rgltr_set_mode_failed:
 
 int cam_ofe_transfer_gdsc_control(struct cam_hw_soc_info *soc_info)
 {
-	return cam_ofe_set_regulators_mode(soc_info, REGULATOR_MODE_FAST);
+	int rc;
+
+	rc = cam_ofe_set_regulators_mode(soc_info, REGULATOR_MODE_FAST);
+	if (rc)
+		return rc;
+	return cam_ofe_set_genpd_hwmode(soc_info, true);
 }
 
 int cam_ofe_get_gdsc_control(struct cam_hw_soc_info *soc_info)
 {
-	return cam_ofe_set_regulators_mode(soc_info, REGULATOR_MODE_NORMAL);
+	int rc;
+
+	rc = cam_ofe_set_regulators_mode(soc_info, REGULATOR_MODE_NORMAL);
+	if (rc)
+		return rc;
+	return cam_ofe_set_genpd_hwmode(soc_info, false);
 }
 
 int cam_ofe_update_clk_rate(struct cam_hw_soc_info *soc_info,

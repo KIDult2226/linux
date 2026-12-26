@@ -26,6 +26,8 @@
 #define CAM_CPAS_APPLY_TYPE_STOP   2
 #define CAM_CPAS_APPLY_TYPE_UPDATE 3
 
+#define CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE	200000000LL
+
 static uint cam_min_camnoc_ib_bw;
 module_param(cam_min_camnoc_ib_bw, uint, 0644);
 
@@ -1187,6 +1189,12 @@ static int cam_cpas_util_set_camnoc_axi_drv_clk_rate(struct cam_hw_soc_info *soc
 	do_div(intermediate_drv_low_result, soc_private->camnoc_bus_width);
 	drv_high_clk_rate = intermediate_drv_high_result;
 	drv_low_clk_rate = intermediate_drv_low_result;
+	/* Shared CAMNOC AXI clock is also used by mainline camss/qcom-jenc;
+	 * keep a 200 MHz floor so an IPE-only vote cannot underclock them. */
+	if (drv_high_clk_rate < CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE)
+		drv_high_clk_rate = CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE;
+	if (drv_low_clk_rate < CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE)
+		drv_low_clk_rate = CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE;
 
 	if (cpas_core->streamon_clients) {
 		int hw_client_idx;
@@ -1296,6 +1304,8 @@ static int cam_cpas_util_set_camnoc_axi_hlos_clk_rate(struct cam_hw_soc_info *so
 	intermediate_hlos_result = req_hlos_camnoc_bw;
 	do_div(intermediate_hlos_result, soc_private->camnoc_bus_width);
 	hlos_clk_rate = intermediate_hlos_result;
+	if (hlos_clk_rate < CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE)
+		hlos_clk_rate = CAM_CPAS_MIN_CAMNOC_AXI_CLK_RATE;
 
 	CAM_DBG(CAM_PERF, "Setting camnoc axi HLOS clk rate[BW Clk] : [%llu %lld]",
 		req_hlos_camnoc_bw, hlos_clk_rate);
