@@ -9,8 +9,9 @@ After=multi-user.target sysinit.target tb522fu-module-index.service systemd-modu
 Type=oneshot
 RemainAfterExit=yes
 ExecCondition=/usr/bin/grep -Fxq lenovo-tb522fu /etc/tb522fu/board
-ExecCondition=/usr/bin/grep -Fxq On /sys/class/drm/card1-DSI-1/dpms
-ExecCondition=/usr/bin/grep -Fxq enabled /sys/class/drm/card1-DSI-1/enabled
+# Panel/DSI state may lag boot/display bring-up. Wait (best effort, up to 60s)
+# instead of ExecCondition-skipping the unit on early boot.
+ExecStartPre=/usr/bin/bash -o pipefail -c 'for i in $(seq 1 120); do [[ $(cat /sys/class/drm/card1-DSI-1/dpms 2>/dev/null) == On && $(cat /sys/class/drm/card1-DSI-1/enabled 2>/dev/null) == enabled ]] && exit 0; sleep 0.5; done; echo "timed out waiting for card1-DSI-1 enabled/On" >&2; exit 1'
 Environment=CAMSS=/dev/media/by-path/platform-ad27000.isp-media-controller
 ExecStart=/usr/bin/modprobe -a camcc_sm8750 cambistmclkcc_sm8750 i2c_qcom_cci phy_qcom_mipi_csi2 v4l2-cci sc820acs ov02b10 tb522fu_rear_capture gt9772b qcom_camss
 ExecStart=/usr/bin/udevadm wait --timeout=8 ${CAMSS}
