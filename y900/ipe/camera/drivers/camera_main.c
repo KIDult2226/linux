@@ -302,7 +302,9 @@ static int cam_main_probe(struct platform_device *pdev)
 	struct device_node *node = pdev->dev.of_node;
 
 	CAM_INFO(CAM_UTIL, "%s", camera_banner);
+	pr_info("Y900-CAM: cam_main_probe start verify\n");
 	rc = camera_verify_submodules();
+	pr_info("Y900-CAM: cam_main_probe verify rc=%d\n", rc);
 	if (rc)
 		goto end_init;
 
@@ -314,7 +316,11 @@ static int cam_main_probe(struct platform_device *pdev)
 		CAM_DBG(CAM_UTIL, "Number of %s components: %u",
 			submodule_table[i].name, num_inits);
 		for (j = 0; j < num_inits; j++) {
+			pr_info("Y900-CAM: init %s[%u] begin\n",
+				submodule_table[i].name, j);
 			rc = submodule_table[i].component[j].init();
+			pr_info("Y900-CAM: init %s[%u] rc=%d\n",
+				submodule_table[i].name, j, rc);
 			if (rc) {
 				CAM_ERR(CAM_UTIL,
 					"%s module failure at %ps rc = %d",
@@ -328,12 +334,15 @@ static int cam_main_probe(struct platform_device *pdev)
 	}
 
 	/* Populate all the parrent + child nodes here... */
+	pr_info("Y900-CAM: cam_main_probe of_platform_populate begin\n");
 	rc = of_platform_populate(node, of_camera_bus_match_table, NULL, &pdev->dev);
+	pr_info("Y900-CAM: cam_main_probe of_platform_populate rc=%d\n", rc);
 	if (rc) {
 		CAM_ERR(CAM_UTIL,"Camera main populate failed %d", rc);
 		goto end_init;
 	}
 	CAM_INFO(CAM_UTIL, "Spectra camera driver initialized rc : %d", rc);
+	pr_info("Y900-CAM: cam_main_probe done rc=%d\n", rc);
 
 
 end_init:

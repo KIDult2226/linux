@@ -377,6 +377,7 @@ static int cam_icp_component_bind(struct device *dev,
 		return -EINVAL;
 	}
 
+	pr_info("Y900-CAM: icp bind begin dev=%s\n", pdev->name);
 	rc = of_property_read_u32(dev->of_node, "cell-index", &device_idx);
 	if (rc)
 		device_idx = 0;
@@ -477,6 +478,7 @@ static int cam_icp_component_bind(struct device *dev,
 		goto fw_cleanup;
 	}
 
+	pr_info("Y900-CAM: icp bind done dev=%s id=%u\n", subdev_name, device_idx);
 	CAM_DBG(CAM_ICP, "device[%s] id: %u component bound successfully",
 		subdev_name, device_idx);
 
@@ -552,6 +554,7 @@ static int cam_icp_probe(struct platform_device *pdev)
 {
 	int rc = 0;
 
+	pr_info("Y900-CAM: icp probe %s\n", pdev->name);
 	CAM_DBG(CAM_ICP, "%s Adding ICP component", pdev->name);
 	rc = component_add(&pdev->dev, &cam_icp_component_ops);
 	if (rc)

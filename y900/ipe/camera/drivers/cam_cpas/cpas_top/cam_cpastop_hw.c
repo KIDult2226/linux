@@ -1109,6 +1109,19 @@ static int cam_cpastop_print_poweron_settings(struct cam_hw_info *cpas_hw)
 	return 0;
 }
 
+static bool cam_cpastop_skip_rt_camnoc(struct cam_cpas *cpas_core,
+	struct cam_cpas_private_soc *soc_private, int idx)
+{
+	/* TITAN 980 packs RT/NRT in the 0/1 order; skip RT only when NRT is present. */
+	if (!soc_private->nrt_only_qchannel ||
+	    cpas_core->camnoc_info_idx[CAM_CAMNOC_HW_NRT] < 0)
+		return false;
+	if (idx < 0 || idx >= cpas_core->num_valid_camnoc)
+		return false;
+	return camnoc_info[idx] &&
+	       camnoc_info[idx]->reg_base == CAM_CPAS_REG_CAMNOC_RT;
+}
+
 static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 {
 	int i, j, rc =0;
@@ -1116,11 +1129,22 @@ static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 	struct cam_cpas_private_soc *soc_private =
 			(struct cam_cpas_private_soc *) cpas_hw->soc_info.soc_private;
 
-	for (i = 0; i < cpas_core->num_valid_camnoc; i++)
+	pr_info("Y900-CAM: cpas poweron enter nrt_only=%d num_camnoc=%d\n",
+		soc_private->nrt_only_qchannel, cpas_core->num_valid_camnoc);
+	for (i = 0; i < cpas_core->num_valid_camnoc; i++) {
+		if (cam_cpastop_skip_rt_camnoc(cpas_core, soc_private, i)) {
+			pr_info("Y900-CAM: cpas poweron skip RT camnoc idx=%d\n", i);
+			continue;
+		}
 		cam_cpastop_reset_irq(0x0, cpas_hw, i);
+	}
 
 	if (!soc_private->enable_secure_qos_update) {
 		for (i = 0; i < cpas_core->num_valid_camnoc; i++) {
+			if (cam_cpastop_skip_rt_camnoc(cpas_core, soc_private, i)) {
+				pr_info("Y900-CAM: cpas poweron skip RT QoS idx=%d\n", i);
+				continue;
+			}
 			CAM_DBG(CAM_CPAS, "QOS settings for %s :",
 				camnoc_info[i]->camnoc_name);
 			for (j = 0; j < camnoc_info[i]->specific_size; j++) {
@@ -1171,16 +1195,23 @@ static int cam_cpastop_poweroff(struct cam_hw_info *cpas_hw)
 	struct cam_cpas *cpas_core = (struct cam_cpas *) cpas_hw->core_info;
 	struct cam_hw_soc_info *soc_info = &cpas_hw->soc_info;
 	int camnoc_index, rc = 0;
+	int camnoc_idx = 0;
+	struct cam_cpas_private_soc *soc_private =
+		(struct cam_cpas_private_soc *) cpas_hw->soc_info.soc_private;
 	struct cam_cpas_hw_errata_wa_list *errata_wa_list;
 	struct cam_cpas_hw_errata_wa *errata_wa;
 
-	errata_wa_list = camnoc_info[0]->errata_wa_list;
+	if (soc_private->nrt_only_qchannel &&
+	    cpas_core->camnoc_info_idx[CAM_CAMNOC_HW_NRT] >= 0)
+		camnoc_idx = cpas_core->camnoc_info_idx[CAM_CAMNOC_HW_NRT];
+
+	errata_wa_list = camnoc_info[camnoc_idx]->errata_wa_list;
 	if (!errata_wa_list)
 		return 0;
 
 	if (errata_wa_list->camnoc_flush_slave_pending_trans.enable) {
 		errata_wa = &errata_wa_list->camnoc_flush_slave_pending_trans;
-		camnoc_index = cpas_core->regbase_index[camnoc_info[0]->reg_base];
+		camnoc_index = cpas_core->regbase_index[camnoc_info[camnoc_idx]->reg_base];
 
 		rc = cam_io_poll_value_wmask(
 			soc_info->reg_map[camnoc_index].mem_base +
@@ -1218,14 +1249,20 @@ static int cam_cpastop_qchannel_handshake(struct cam_hw_info *cpas_hw,
 	if (reg_indx == -1)
 		return -EINVAL;
 
+	pr_info("Y900-CAM: cpas qchannel %s enter nrt_only=%d num_q=%u rt_idx=%d nrt_idx=%d\n",
+		power_on ? "START" : "STOP", soc_private->nrt_only_qchannel,
+		cpas_info->num_qchannel,
+		cpas_core->camnoc_info_idx[CAM_CAMNOC_HW_RT],
+		cpas_core->camnoc_info_idx[CAM_CAMNOC_HW_NRT]);
 	for (i = 0; i < cpas_info->num_qchannel; i++) {
-		/* On Y900 (TITAN 980 CPAS) the downstream camera stack owns only
-		 * the NRT side; the RT pair belongs to the mainline camss/ISP path.
-		 * Do not issue the RT qchannel handshake from this driver.
+		/* TITAN 980 qchannel_info/camnoc_info order is [0]=RT, [1]=NRT.
+		 * Skip by actual CAMNOC register base, never by enum value i.
 		 */
-		if (soc_private->nrt_only_qchannel &&
-		    i == CAM_CAMNOC_HW_RT && cpas_info->num_qchannel > 1)
+		if (cam_cpastop_skip_rt_camnoc(cpas_core, soc_private, i)) {
+			pr_info("Y900-CAM: cpas qchannel %s skip RT idx=%d\n",
+				power_on ? "START" : "STOP", i);
 			continue;
+		}
 		qchannel_info = cpas_info->qchannel_info[i];
 
 		if (!icp_clk_enabled) {

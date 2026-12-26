@@ -1609,7 +1609,9 @@ static int cam_cpas_dev_component_bind(struct device *dev,
 	mutex_init(&g_cpas_intf->intf_lock);
 	g_cpas_intf->pdev = pdev;
 
+	pr_info("Y900-CAM: cpas bind hw_probe begin\n");
 	rc = cam_cpas_hw_probe(pdev, &g_cpas_intf->hw_intf);
+	pr_info("Y900-CAM: cpas bind hw_probe rc=%d\n", rc);
 	if (rc || (g_cpas_intf->hw_intf == NULL)) {
 		CAM_ERR(CAM_CPAS, "Failed in hw probe, rc=%d", rc);
 		goto error_destroy_mem;
@@ -1631,10 +1633,16 @@ static int cam_cpas_dev_component_bind(struct device *dev,
 	}
 
 	rc = cam_cpas_subdev_register(pdev);
+	pr_info("Y900-CAM: cpas bind subdev_register rc=%d\n", rc);
 	if (rc)
 		goto error_hw_remove;
 
 	g_cpas_intf->probe_done = true;
+	pr_info("Y900-CAM: cpas bind done family=0x%x ver=%d.%d.%d cpas=%d.%d.%d\n",
+		hw_caps->camera_family, hw_caps->camera_version.major,
+		hw_caps->camera_version.minor, hw_caps->camera_version.incr,
+		hw_caps->cpas_version.major, hw_caps->cpas_version.minor,
+		hw_caps->cpas_version.incr);
 	CAM_DBG(CAM_CPAS,
 		"Component bound successfully %d, %d.%d.%d, %d.%d.%d, 0x%x",
 		hw_caps->camera_family, hw_caps->camera_version.major,

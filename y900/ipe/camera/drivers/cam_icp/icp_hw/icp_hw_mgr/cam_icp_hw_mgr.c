@@ -3437,8 +3437,10 @@ static int y900_ipclite_init_toc(void)
 	if (!base)
 		return -ENOMEM;
 
-	/* Magic checksum over all 12 header words (also used to detect an
-	 * already-valid TOC owned by CDSP/EVA instead of overwriting it). */
+	/* Magic checksum: hdr[0] is the placeholder, XOR of hdr[1..11]
+	 * (0x0,0x1,0x1,0x0,0x3,0x0,0x0,0x0,0x0,0x0,0x0) inverted; this
+	 * layout evaluates to 0xfffffffc. It detects an existing CDSP/EVA
+	 * owned TOC with this magic instead of overwriting it. */
 	hdr[0] = 0;
 	hdr[1] = 1;
 	hdr[2] = 1;
