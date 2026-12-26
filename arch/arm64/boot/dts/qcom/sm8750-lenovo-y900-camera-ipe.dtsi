@@ -22,12 +22,6 @@
 				 * /reserved-memory/camera@9b300000 (kept reserved by base DTB).
 				 */
 
-				cam_req_mgr: qcom,cam-req-mgr {
-					phandle = <0x501>;
-					compatible = "qcom,cam-req-mgr";
-					status = "okay";
-				};
-
 				cam_sync: qcom,cam-sync {
 					phandle = <0x502>;
 					compatible = "qcom,cam-sync";
@@ -602,6 +596,18 @@
 					reg-names = "ofe0_top";
 					reg = <0x00 0x0ac2a000 0x00 0x18000>;
 					reg-cam-base = <0x2a000>;
+				};
+
+				/* Keep cam-req-mgr last in static DT child order: of_platform_populate()
+				 * probes children in node order, and cam_req_mgr_probe() expects all
+				 * sibling component devices to be registered first.  The old dynamic
+				 * cam_ovl overlays happened to insert this node at the head and masked
+				 * this ordering requirement via reverse population.
+				 */
+				cam_req_mgr: qcom,cam-req-mgr {
+					phandle = <0x501>;
+					compatible = "qcom,cam-req-mgr";
+					status = "okay";
 				};
 
 			};

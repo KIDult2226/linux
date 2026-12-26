@@ -393,6 +393,7 @@ end_init:
 
 static void cam_main_remove(struct platform_device *pdev)
 {
+	of_platform_depopulate(&pdev->dev);
 	__camera_exit(ARRAY_SIZE(submodule_table), 0);
 	cam_debugfs_deinit();
 	CAM_INFO(CAM_UTIL, "Spectra camera driver exited!");
@@ -440,6 +441,7 @@ static int camera_init(void)
 			if (rc < 0) {
 				CAM_ERR(CAM_UTIL, "Platform register failed = %d for camera", rc);
 			}
+			of_node_put(node);
 			break;
 		}
 	}

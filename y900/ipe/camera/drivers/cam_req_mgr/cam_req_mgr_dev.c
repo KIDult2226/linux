@@ -1227,7 +1227,14 @@ static int cam_req_mgr_probe(struct platform_device *pdev)
 		CAM_ERR(CAM_CRM,
 			"Unable to match components, probe failed rc: %d",
 			rc);
-		goto end;
+		goto buf_mgr_exit;
+	}
+
+	if (!match_list) {
+		CAM_ERR(CAM_CRM,
+			"No matching components found, deferring probe");
+		rc = -EPROBE_DEFER;
+		goto buf_mgr_exit;
 	}
 
 	/* Supply match_list to master for handing over control */
@@ -1237,7 +1244,7 @@ static int cam_req_mgr_probe(struct platform_device *pdev)
 		CAM_ERR(CAM_CRM,
 			"Unable to add master, probe failed rc: %d",
 			rc);
-		goto end;
+		goto buf_mgr_exit;
 	}
 
 	of_node = dev->of_node;
@@ -1250,6 +1257,12 @@ static int cam_req_mgr_probe(struct platform_device *pdev)
 		rc = 0;
 	}
 
+	goto end;
+
+buf_mgr_exit:
+#if !defined(USE_DOWNSTREAM_DMA_BUFF)
+	cam_buf_mgr_exit(pdev);
+#endif
 end:
 	of_node_put(np);
 	return rc;
