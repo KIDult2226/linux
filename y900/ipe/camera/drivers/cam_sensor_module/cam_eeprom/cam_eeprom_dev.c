@@ -345,6 +345,8 @@ static int cam_eeprom_i2c_driver_probe(struct i2c_client *client)
 {
 	int rc = 0;
 
+	pr_info("Y900-CAM: eeprom i2c probe client=%s\n",
+		client ? client->name : "(null)");
 	if (client == NULL) {
 		CAM_ERR(CAM_EEPROM, "Invalid Args client: %pK",
 			client);
@@ -359,6 +361,7 @@ static int cam_eeprom_i2c_driver_probe(struct i2c_client *client)
 
 	CAM_DBG(CAM_EEPROM, "Adding sensor eeprom component");
 	rc = component_add(&client->dev, &cam_eeprom_i2c_component_ops);
+	pr_info("Y900-CAM: eeprom i2c component_add rc=%d\n", rc);
 	if (rc)
 		CAM_ERR(CAM_EEPROM, "failed to add component rc: %d", rc);
 
@@ -447,6 +450,7 @@ spi_free:
 
 static int cam_eeprom_spi_driver_probe(struct spi_device *spi)
 {
+	pr_info("Y900-CAM: eeprom spi probe\n");
 	spi->bits_per_word = 8;
 	spi->mode = SPI_MODE_0;
 	spi_setup(spi);
@@ -643,8 +647,10 @@ static int32_t cam_eeprom_platform_driver_probe(
 {
 	int rc = 0;
 
+	pr_info("Y900-CAM: eeprom platform probe\n");
 	CAM_DBG(CAM_EEPROM, "Adding EEPROM Sensor component");
 	rc = component_add(&pdev->dev, &cam_eeprom_component_ops);
+	pr_info("Y900-CAM: eeprom platform component_add rc=%d\n", rc);
 	if (rc)
 		CAM_ERR(CAM_EEPROM, "failed to add component rc: %d", rc);
 
@@ -718,6 +724,7 @@ static int cam_eeprom_i3c_driver_probe(struct i3c_device *client)
 	uint32_t                        index;
 	struct device                  *dev;
 
+	pr_info("Y900-CAM: eeprom i3c probe\n");
 	if (!client) {
 		CAM_INFO(CAM_EEPROM, "Null Client pointer");
 		return -EINVAL;
@@ -771,20 +778,27 @@ int cam_eeprom_driver_init(void)
 	struct device_node                      *dev;
 	int num_entries = 0;
 
+	pr_info("Y900-CAM: eeprom init start\n");
+	pr_info("Y900-CAM: eeprom platform_driver_register begin\n");
 	rc = platform_driver_register(&cam_eeprom_platform_driver);
+	pr_info("Y900-CAM: eeprom platform_driver_register rc=%d\n", rc);
 	if (rc < 0) {
 		CAM_ERR(CAM_EEPROM, "platform_driver_register failed rc = %d",
 			rc);
 		return rc;
 	}
 
+	pr_info("Y900-CAM: eeprom spi_register_driver begin\n");
 	rc = spi_register_driver(&cam_eeprom_spi_driver);
+	pr_info("Y900-CAM: eeprom spi_register_driver rc=%d\n", rc);
 	if (rc < 0) {
 		CAM_ERR(CAM_EEPROM, "spi_register_driver failed rc = %d", rc);
 		goto spi_register_err;
 	}
 
+	pr_info("Y900-CAM: eeprom i2c_add_driver begin\n");
 	rc = i2c_add_driver(&cam_eeprom_i2c_driver);
+	pr_info("Y900-CAM: eeprom i2c_add_driver rc=%d\n", rc);
 	if (rc < 0) {
 		CAM_ERR(CAM_EEPROM, "i2c_add_driver failed rc = %d", rc);
 		goto i2c_register_err;
@@ -792,36 +806,45 @@ int cam_eeprom_driver_init(void)
 
 	memset(eeprom_i3c_id, 0, sizeof(struct i3c_device_id) * (MAX_I3C_DEVICE_ID_ENTRIES + 1));
 
+	pr_info("Y900-CAM: eeprom of_find i3c-id-table begin\n");
 	dev = of_find_node_by_name(NULL, I3C_SENSOR_DEV_ID_DT_NODE);
+	pr_info("Y900-CAM: eeprom of_find i3c-id-table dev=%p\n", dev);
 	if (!dev) {
 		CAM_DBG(CAM_EEPROM, "Couldnt Find the i3c-id-table dev node");
 		return 0;
 	}
 
+	pr_info("Y900-CAM: eeprom count_elems begin\n");
 	rc = cam_sensor_count_elems_i3c_device_id(dev, &num_entries,
 		"i3c-eeprom-id-table");
+	pr_info("Y900-CAM: eeprom count_elems rc=%d num=%d\n", rc, num_entries);
 	if (rc)
 		return 0;
 
+	pr_info("Y900-CAM: eeprom fill_i3c_id begin\n");
 	rc = cam_sensor_fill_i3c_device_id(dev, num_entries,
 		"i3c-eeprom-id-table", eeprom_i3c_id);
+	pr_info("Y900-CAM: eeprom fill_i3c_id rc=%d\n", rc);
 	if (rc)
 		goto i3c_register_err;
 
 #ifdef CONFIG_I3C
+	pr_info("Y900-CAM: eeprom i3c_driver_register begin\n");
 	rc = i3c_driver_register_with_owner(&cam_eeprom_i3c_driver, THIS_MODULE);
+	pr_info("Y900-CAM: eeprom i3c_driver_register rc=%d\n", rc);
 	if (rc) {
 		CAM_ERR(CAM_EEPROM, "i3c_driver registration failed, rc: %d", rc);
 		goto i3c_register_err;
 	}
 #endif
+	pr_info("Y900-CAM: eeprom init done\n");
 	return 0;
 i3c_register_err:
-	i2c_del_driver(&cam_sensor_i2c_driver);
+	i2c_del_driver(&cam_eeprom_i2c_driver);
 i2c_register_err:
 	spi_unregister_driver(&cam_eeprom_spi_driver);
 spi_register_err:
-	platform_driver_unregister(&cam_sensor_platform_driver);
+	platform_driver_unregister(&cam_eeprom_platform_driver);
 
 	return rc;
 }
