@@ -1283,9 +1283,8 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 		 * wakeup can otherwise race with STREAMOFF -> jpeg_deinit(),
 		 * which programs HW_STOP/STOP_ACK while this thread is still
 		 * running jpeg_stop() and can lose the STOP_ACK interrupt.
+		 * Sample the output size before clearing the hardware queues.
 		 */
-		jpeg_stop(jenc);
-
 		if (ctx && ctx->bufq[JENC_DST_QUEUE].buff_id >= 0) {
 			struct qcom_jenc_queue *dq = &ctx->bufq[JENC_DST_QUEUE];
 			struct qcom_jpeg_buff *frame = &dq->buff[dq->buff_id];
@@ -1295,8 +1294,11 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 			dev_dbg(jenc->dev, "complete idx:%d addr=%pad size=%zu\n",
 				dq->buff_id, &frame->plns[0].dma, out_size);
 
+			jpeg_stop(jenc);
 			jenc->enc_hw_irq_cb(ctx, VB2_BUF_STATE_DONE,
 					    out_size + ctx->hdr_cache.size);
+		} else {
+			jpeg_stop(jenc);
 		}
 	}
 
