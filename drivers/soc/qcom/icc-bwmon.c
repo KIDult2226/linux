@@ -813,7 +813,34 @@ static void bwmon_remove(struct platform_device *pdev)
 
 	bwmon_disable(bwmon);
 	free_irq(bwmon->irq, bwmon);
+	dev_pm_opp_set_opp(bwmon->dev, NULL);
 }
+
+static int bwmon_suspend_late(struct device *dev)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+
+	bwmon_disable(bwmon);
+	bwmon_clear_irq(bwmon);
+	synchronize_irq(bwmon->irq);
+	dev_pm_opp_set_opp(bwmon->dev, NULL);
+	bwmon->current_kbps = 0;
+
+	return 0;
+}
+
+static int bwmon_resume_early(struct device *dev)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+
+	bwmon_start(bwmon);
+
+	return 0;
+}
+
+static const struct dev_pm_ops bwmon_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(bwmon_suspend_late, bwmon_resume_early)
+};
 
 static const struct icc_bwmon_data msm8998_bwmon_data = {
 	.sample_ms = 4,
@@ -879,6 +906,7 @@ static struct platform_driver bwmon_driver = {
 	.driver = {
 		.name = "qcom-bwmon",
 		.of_match_table = bwmon_of_match,
+		.pm = pm_sleep_ptr(&bwmon_pm_ops),
 	},
 };
 module_platform_driver(bwmon_driver);
