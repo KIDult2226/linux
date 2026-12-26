@@ -5623,28 +5623,26 @@ static void camss_genpd_cleanup(struct camss *camss)
 static int camss_init_pm_clks(struct camss *camss)
 {
 	struct device *dev = camss->dev;
-	unsigned int i;
+	unsigned int i, n = 0;
 	int ret;
 
-	if (!camss->res->pm_clks[0])
+	while (n < CAMSS_RES_MAX && camss->res->pm_clks[n])
+		n++;
+	if (!n)
 		return 0;
 
-	if (IS_ENABLED(CONFIG_PM_CLK)) {
-		ret = devm_pm_clk_create(dev);
-		if (ret)
-			return ret;
-	}
+	camss->pm_clks = devm_kcalloc(dev, n, sizeof(*camss->pm_clks), GFP_KERNEL);
+	if (!camss->pm_clks)
+		return -ENOMEM;
 
-	for (i = 0; i < CAMSS_RES_MAX && camss->res->pm_clks[i]; i++) {
-		if (IS_ENABLED(CONFIG_PM_CLK))
-			ret = pm_clk_add(dev, camss->res->pm_clks[i]);
-		else
-			ret = PTR_ERR_OR_ZERO(devm_clk_get_enabled(dev, camss->res->pm_clks[i]));
-		if (ret)
-			return dev_err_probe(dev, ret, "failed to set up pm clock %s\n",
-					     camss->res->pm_clks[i]);
-	}
+	for (i = 0; i < n; i++)
+		camss->pm_clks[i].id = camss->res->pm_clks[i];
 
+	ret = devm_clk_bulk_get(dev, n, camss->pm_clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get pm clocks\n");
+
+	camss->num_pm_clks = n;
 	return 0;
 }
 
@@ -6095,11 +6093,8 @@ static int __maybe_unused camss_runtime_suspend(struct device *dev)
 			return ret;
 	}
 
-#if IS_ENABLED(CONFIG_PM_CLK)
-	return pm_clk_suspend(dev);
-#else
+	clk_bulk_disable_unprepare(camss->num_pm_clks, camss->pm_clks);
 	return 0;
-#endif
 }
 
 static int __maybe_unused camss_runtime_resume(struct device *dev)
@@ -6109,11 +6104,9 @@ static int __maybe_unused camss_runtime_resume(struct device *dev)
 	int i;
 	int ret;
 
-#if IS_ENABLED(CONFIG_PM_CLK)
-	ret = pm_clk_resume(dev);
+	ret = clk_bulk_prepare_enable(camss->num_pm_clks, camss->pm_clks);
 	if (ret)
 		return ret;
-#endif
 
 	for (i = 0; i < camss->res->icc_path_num; i++) {
 		ret = icc_set_bw(camss->icc_path[i],
