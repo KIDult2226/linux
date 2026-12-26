@@ -406,6 +406,7 @@ static int vfe_gen4_enable(struct vfe_line *line)
 	struct iommu_domain *domain;
 	struct media_pad *pad;
 	struct v4l2_subdev *sensor;
+	bool ae_new = false, caf_new = false;
 	int ret;
 
 	if (!vfe_is_fd(vfe, line->id))
@@ -436,13 +437,24 @@ static int vfe_gen4_enable(struct vfe_line *line)
 		}
 	}
 
-	vfe->fd_iq.ae_bg_cpu = dma_alloc_coherent(vfe->camss->dev,
-						  VFE980_FD_AE_BG_BUF_SIZE,
-						  &vfe->fd_iq.ae_bg_dma,
-						  GFP_KERNEL);
+	/*
+	 * Keep the AE/CAF coherent buffers allocated across enable/disable.
+	 * The VFE write masters can still have posted writes in flight while
+	 * the stream is being torn down; unmapping these buffers in
+	 * vfe_gen4_disable() raced with those writes and produced SMMU
+	 * translation faults (SID 0x1c00).  They are freed once at device
+	 * removal in msm_vfe_unregister_entities().
+	 */
 	if (!vfe->fd_iq.ae_bg_cpu) {
-		vfe_fd_disable_clocks(vfe);
-		return -ENOMEM;
+		vfe->fd_iq.ae_bg_cpu = dma_alloc_coherent(vfe->camss->dev,
+							  VFE980_FD_AE_BG_BUF_SIZE,
+							  &vfe->fd_iq.ae_bg_dma,
+							  GFP_KERNEL);
+		if (!vfe->fd_iq.ae_bg_cpu) {
+			vfe_fd_disable_clocks(vfe);
+			return -ENOMEM;
+		}
+		ae_new = true;
 	}
 
 	if (!vfe->fd_iq.caf_snapshot) {
@@ -450,39 +462,58 @@ static int vfe_gen4_enable(struct vfe_line *line)
 						       VFE980_FD_CAF_BUF_SIZE,
 						       GFP_KERNEL);
 		if (!vfe->fd_iq.caf_snapshot) {
-			dma_free_coherent(vfe->camss->dev, VFE980_FD_AE_BG_BUF_SIZE,
-					  vfe->fd_iq.ae_bg_cpu, vfe->fd_iq.ae_bg_dma);
-			vfe->fd_iq.ae_bg_cpu = NULL;
-			vfe->fd_iq.ae_bg_dma = 0;
+			if (ae_new) {
+				dma_free_coherent(vfe->camss->dev,
+						  VFE980_FD_AE_BG_BUF_SIZE,
+						  vfe->fd_iq.ae_bg_cpu,
+						  vfe->fd_iq.ae_bg_dma);
+				vfe->fd_iq.ae_bg_cpu = NULL;
+				vfe->fd_iq.ae_bg_dma = 0;
+			}
 			vfe_fd_disable_clocks(vfe);
 			return -ENOMEM;
 		}
 	}
 
-	vfe->fd_iq.caf_cpu = dma_alloc_coherent(vfe->camss->dev,
-						VFE980_FD_CAF_DMA_SIZE,
-						&vfe->fd_iq.caf_dma,
-						GFP_KERNEL);
 	if (!vfe->fd_iq.caf_cpu) {
-		dma_free_coherent(vfe->camss->dev, VFE980_FD_AE_BG_BUF_SIZE,
-				  vfe->fd_iq.ae_bg_cpu, vfe->fd_iq.ae_bg_dma);
-		vfe->fd_iq.ae_bg_cpu = NULL;
-		vfe->fd_iq.ae_bg_dma = 0;
-		vfe_fd_disable_clocks(vfe);
-		return -ENOMEM;
+		vfe->fd_iq.caf_cpu = dma_alloc_coherent(vfe->camss->dev,
+							VFE980_FD_CAF_DMA_SIZE,
+							&vfe->fd_iq.caf_dma,
+							GFP_KERNEL);
+		if (!vfe->fd_iq.caf_cpu) {
+			if (ae_new) {
+				dma_free_coherent(vfe->camss->dev,
+						  VFE980_FD_AE_BG_BUF_SIZE,
+						  vfe->fd_iq.ae_bg_cpu,
+						  vfe->fd_iq.ae_bg_dma);
+				vfe->fd_iq.ae_bg_cpu = NULL;
+				vfe->fd_iq.ae_bg_dma = 0;
+			}
+			vfe_fd_disable_clocks(vfe);
+			return -ENOMEM;
+		}
+		caf_new = true;
 	}
 
 	dev_info(vfe->camss->dev, "IFE980 FD enabled Bayer clocks\n");
 	ret = vfe_enable_v2(line);
 	if (ret) {
-		dma_free_coherent(vfe->camss->dev, VFE980_FD_CAF_DMA_SIZE,
-				  vfe->fd_iq.caf_cpu, vfe->fd_iq.caf_dma);
-		vfe->fd_iq.caf_cpu = NULL;
-		vfe->fd_iq.caf_dma = 0;
-		dma_free_coherent(vfe->camss->dev, VFE980_FD_AE_BG_BUF_SIZE,
-				  vfe->fd_iq.ae_bg_cpu, vfe->fd_iq.ae_bg_dma);
-		vfe->fd_iq.ae_bg_cpu = NULL;
-		vfe->fd_iq.ae_bg_dma = 0;
+		if (caf_new) {
+			dma_free_coherent(vfe->camss->dev,
+					  VFE980_FD_CAF_DMA_SIZE,
+					  vfe->fd_iq.caf_cpu,
+					  vfe->fd_iq.caf_dma);
+			vfe->fd_iq.caf_cpu = NULL;
+			vfe->fd_iq.caf_dma = 0;
+		}
+		if (ae_new) {
+			dma_free_coherent(vfe->camss->dev,
+					  VFE980_FD_AE_BG_BUF_SIZE,
+					  vfe->fd_iq.ae_bg_cpu,
+					  vfe->fd_iq.ae_bg_dma);
+			vfe->fd_iq.ae_bg_cpu = NULL;
+			vfe->fd_iq.ae_bg_dma = 0;
+		}
 		vfe_fd_disable_clocks(vfe);
 	}
 
@@ -496,41 +527,39 @@ static int vfe_gen4_disable(struct vfe_line *line)
 
 	if (vfe_is_fd(vfe, line->id))
 		dev_info(vfe->camss->dev,
-			 "IFE980 FD top=%#x ipp=%#x bus=%#x ccif=%#x overflow=%#x image=%#x\n",
+			 "IFE980 FD top=%#x ipp=%#x bus=%#x ccif=%#x overflow=%#x image=%#x ae_dma=%pad caf_dma=%pad pix_y=%#x pix_c=%#x\n",
 			 readl(vfe->base + 0x88), readl(vfe->base + 0x90),
 			 readl(vfe->base + 0x828),
 			 readl(vfe->base + 0x864), readl(vfe->base + 0x868),
-			 readl(vfe->base + 0x870));
+			 readl(vfe->base + 0x870),
+			 &vfe->fd_iq.ae_bg_dma, &vfe->fd_iq.caf_dma,
+			 readl(vfe->base + VFE_BUS_WM_IMAGE_ADDR(VFE980_FD_Y)),
+			 readl(vfe->base + VFE_BUS_WM_IMAGE_ADDR(VFE980_FD_C)));
 	ret = vfe_disable(line);
 
 	if (vfe_is_fd(vfe, line->id)) {
 		unsigned long flags;
-		u32 *ae_cpu, *caf_cpu;
-		dma_addr_t ae_dma, caf_dma;
+
+		/*
+		 * vfe_disable() resets the VFE and waits for the reset ack,
+		 * but the write masters may still have posted writes in
+		 * flight.  Let them drain before returning to vb2 (which
+		 * unmaps the output buffers) and before disabling clocks.
+		 * The AE/CAF coherent buffers remain mapped across stop/start
+		 * and are freed at device removal.
+		 */
+		usleep_range(2000, 3000);
+		mb();
 
 		spin_lock_irqsave(&vfe->fd_iq.lock, flags);
-		ae_cpu = vfe->fd_iq.ae_bg_cpu;
-		ae_dma = vfe->fd_iq.ae_bg_dma;
-		if (ae_cpu && vfe->fd_iq.ae_bg_snapshot)
-			memcpy(vfe->fd_iq.ae_bg_snapshot, ae_cpu,
+		if (vfe->fd_iq.ae_bg_cpu && vfe->fd_iq.ae_bg_snapshot)
+			memcpy(vfe->fd_iq.ae_bg_snapshot, vfe->fd_iq.ae_bg_cpu,
 			       VFE980_FD_AE_BG_BUF_SIZE);
-		vfe->fd_iq.ae_bg_cpu = NULL;
-		vfe->fd_iq.ae_bg_dma = 0;
-		caf_cpu = vfe->fd_iq.caf_cpu;
-		caf_dma = vfe->fd_iq.caf_dma;
-		if (caf_cpu && vfe->fd_iq.caf_snapshot)
-			memcpy(vfe->fd_iq.caf_snapshot, caf_cpu,
+		if (vfe->fd_iq.caf_cpu && vfe->fd_iq.caf_snapshot)
+			memcpy(vfe->fd_iq.caf_snapshot, vfe->fd_iq.caf_cpu,
 			       VFE980_FD_CAF_BUF_SIZE);
-		vfe->fd_iq.caf_cpu = NULL;
-		vfe->fd_iq.caf_dma = 0;
 		spin_unlock_irqrestore(&vfe->fd_iq.lock, flags);
 
-		if (ae_cpu)
-			dma_free_coherent(vfe->camss->dev, VFE980_FD_AE_BG_BUF_SIZE,
-					  ae_cpu, ae_dma);
-		if (caf_cpu)
-			dma_free_coherent(vfe->camss->dev, VFE980_FD_CAF_DMA_SIZE,
-					  caf_cpu, caf_dma);
 		vfe_fd_disable_clocks(vfe);
 	}
 

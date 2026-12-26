@@ -99,6 +99,8 @@ struct jenc_context {
 
 	bool			 is_stopping;
 	bool			 hw_acquired;
+	bool			 src_streaming;
+	bool			 dst_streaming;
 
 	struct qcom_jenc_queue	bufq[JENC_QUEUE_MAX];
 	struct qcom_jenc_header	hdr_cache;

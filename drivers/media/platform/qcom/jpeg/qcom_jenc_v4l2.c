@@ -654,6 +654,13 @@ static int bop_jpeg_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
 		rc = 0;
 	}
 
+	if (!rc) {
+		if (V4L2_TYPE_IS_OUTPUT(q->type))
+			ectx->src_streaming = true;
+		else
+			ectx->dst_streaming = true;
+	}
+
 	mutex_unlock(&jenc->dev_mutex);
 
 	return rc;
@@ -670,8 +677,22 @@ static void bop_jpeg_vb2_stop_streaming(struct vb2_queue *q)
 
 	jpeg_v4l2_work_stop(ectx, VB2_BUF_STATE_ERROR);
 
-	do_release = ectx->hw_acquired;
-	ectx->hw_acquired = false;
+	if (V4L2_TYPE_IS_OUTPUT(q->type))
+		ectx->src_streaming = false;
+	else
+		ectx->dst_streaming = false;
+
+	/*
+	 * Release the hardware only after both queues stopped streaming.
+	 * Calling HW_STOP from the first queue's stop_streaming while the
+	 * other queue was still active could leave the encoder without a
+	 * STOP_ACK and produce "encoder HW stop timeout" / "hardware exit
+	 * failed" during rapid still captures.
+	 */
+	do_release = ectx->hw_acquired &&
+		     !ectx->src_streaming && !ectx->dst_streaming;
+	if (do_release)
+		ectx->hw_acquired = false;
 
 	mutex_unlock(&jenc->dev_mutex);
 
