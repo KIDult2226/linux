@@ -20,6 +20,7 @@
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/smem_state.h>
 #include <linux/spinlock.h>
+#include <linux/suspend.h>
 
 /*
  * The Shared Memory Point to Point (SMP2P) protocol facilitates communication
@@ -164,7 +165,17 @@ struct qcom_smp2p {
 
 	struct list_head inbound;
 	struct list_head outbound;
+
+	struct smp2p_entry *sleepstate_entry;
+	struct notifier_block pm_nb;
 };
+
+#define SMP2P_PROC_AWAKE_BIT	BIT(12)
+
+static bool sleepstate_enable = true;
+module_param(sleepstate_enable, bool, 0644);
+MODULE_PARM_DESC(sleepstate_enable,
+		 "Toggle BIT(12) on outbound 'sleepstate' SMP2P entries across suspend/resume");
 
 #define CREATE_TRACE_POINTS
 #include "trace-smp2p.h"
@@ -510,6 +521,35 @@ static const struct qcom_smem_state_ops smp2p_state_ops = {
 	.update_bits = smp2p_update_bits,
 };
 
+static int qcom_smp2p_pm_notify(struct notifier_block *nb,
+				unsigned long event, void *unused)
+{
+	struct qcom_smp2p *smp2p = container_of(nb, struct qcom_smp2p, pm_nb);
+
+	if (!sleepstate_enable || !smp2p->sleepstate_entry)
+		return NOTIFY_DONE;
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+		smp2p_update_bits(smp2p->sleepstate_entry,
+				  SMP2P_PROC_AWAKE_BIT, 0);
+		dev_dbg(smp2p->dev, "sleepstate -> SLEEP (val=%#x)\n",
+			readl(smp2p->sleepstate_entry->value));
+		break;
+	case PM_POST_SUSPEND:
+		smp2p_update_bits(smp2p->sleepstate_entry,
+				  SMP2P_PROC_AWAKE_BIT,
+				  SMP2P_PROC_AWAKE_BIT);
+		dev_dbg(smp2p->dev, "sleepstate -> AWAKE (val=%#x)\n",
+			readl(smp2p->sleepstate_entry->value));
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	return NOTIFY_OK;
+}
+
 static int qcom_smp2p_outbound_entry(struct qcom_smp2p *smp2p,
 				     struct smp2p_entry *entry,
 				     struct device_node *node)
@@ -700,6 +740,9 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 			if (ret < 0)
 				goto unwind_interfaces;
 
+			if (!strcmp(entry->name, "sleepstate"))
+				smp2p->sleepstate_entry = entry;
+
 			list_add(&entry->node, &smp2p->outbound);
 		}
 	}
@@ -732,6 +775,22 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 	if (ret)
 		goto set_wake_irq_fail;
 
+	if (smp2p->sleepstate_entry) {
+		smp2p->pm_nb.notifier_call = qcom_smp2p_pm_notify;
+		ret = register_pm_notifier(&smp2p->pm_nb);
+		if (ret)
+			goto set_wake_irq_fail;
+
+		if (sleepstate_enable) {
+			smp2p_update_bits(smp2p->sleepstate_entry,
+					  SMP2P_PROC_AWAKE_BIT,
+					  SMP2P_PROC_AWAKE_BIT);
+			dev_info(&pdev->dev,
+				 "sleepstate outbound entry active (val=%#x)\n",
+				 readl(smp2p->sleepstate_entry->value));
+		}
+	}
+
 	return 0;
 
 set_wake_irq_fail:
@@ -760,6 +819,9 @@ static void qcom_smp2p_remove(struct platform_device *pdev)
 {
 	struct qcom_smp2p *smp2p = platform_get_drvdata(pdev);
 	struct smp2p_entry *entry;
+
+	if (smp2p->sleepstate_entry)
+		unregister_pm_notifier(&smp2p->pm_nb);
 
 	dev_pm_clear_wake_irq(&pdev->dev);
 

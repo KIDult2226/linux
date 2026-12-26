@@ -1289,3 +1289,10 @@
 		phandle = <0x300>;
 	};
 };
+
+&{/smp2p-adsp} {
+	sleepstate-out {
+		qcom,entry-name = "sleepstate";
+		#qcom,smem-state-cells = <1>;
+	};
+};
