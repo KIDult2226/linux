@@ -19,6 +19,9 @@
 #include <linux/input.h>
 #include <linux/input/mt.h>
 #include <linux/interrupt.h>
+#include <linux/pm.h>
+#include <linux/pm_wakeirq.h>
+#include <linux/pm_wakeup.h>
 #include <linux/jiffies.h>
 #include <linux/leds.h>
 #include <linux/module.h>
@@ -538,10 +541,13 @@ static irqreturn_t ly_lid_irq(int irq, void *data)
 		kb->lid_closed = closed;
 		if (kb->powered)
 			gpiod_set_value_cansleep(kb->mode, !closed);
-		if (closed)
+		if (closed) {
 			ly_release_input(kb);
-		else
+		} else {
 			kb->restore_backlight = true;
+			if (!kb->powered)
+				mod_delayed_work(system_wq, &kb->detect_work, 0);
+		}
 		input_report_switch(kb->switches, SW_LID, closed);
 		input_sync(kb->switches);
 	}
@@ -788,6 +794,14 @@ static struct input_dev *ly_input(struct ly_keyboard *kb, const char *name)
 	return input;
 }
 
+static void ly_release_wake_irq(void *data)
+{
+	struct device *dev = data;
+
+	dev_pm_clear_wake_irq(dev);
+	device_init_wakeup(dev, false);
+}
+
 static int ly_probe(struct serdev_device *serdev)
 {
 	struct device *dev = &serdev->dev;
@@ -931,6 +945,18 @@ static int ly_probe(struct serdev_device *serdev)
 	ret = devm_add_action_or_reset(dev, ly_stop, kb);
 	if (ret)
 		return ret;
+	/* GPIO11 routes to PDC 76. Arm the existing SW_LID IRQ only for sleep. */
+	ret = device_init_wakeup(dev, true);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot enable lid wakeup\n");
+	ret = dev_pm_set_wake_irq(dev, kb->lid_irq);
+	if (ret) {
+		device_init_wakeup(dev, false);
+		return dev_err_probe(dev, ret, "Cannot register lid wake IRQ\n");
+	}
+	ret = devm_add_action_or_reset(dev, ly_release_wake_irq, dev);
+	if (ret)
+		return ret;
 	kb->irqs_enabled = true;
 	enable_irq(kb->detect_irq);
 	enable_irq(kb->lid_irq);
@@ -939,6 +965,46 @@ static int ly_probe(struct serdev_device *serdev)
 		 kb->tx ? "disabled (legacy DT)" : "enabled");
 	return 0;
 }
+
+static int ly_suspend(struct device *dev)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	bool powered_off = false;
+
+	mutex_lock(&kb->tx_lock);
+	mutex_lock(&kb->lock);
+	if (!kb->stopping && kb->lid_closed && kb->powered) {
+		ly_power_off(kb);
+		powered_off = true;
+	}
+	mutex_unlock(&kb->lock);
+	mutex_unlock(&kb->tx_lock);
+	if (powered_off)
+		cancel_delayed_work_sync(&kb->detect_work);
+	return 0;
+}
+
+static int ly_resume(struct device *dev)
+{
+	struct ly_keyboard *kb = dev_get_drvdata(dev);
+	int closed;
+
+	mutex_lock(&kb->lock);
+	closed = gpiod_get_value_cansleep(kb->lid);
+	if (!kb->stopping && closed >= 0) {
+		if (closed != kb->lid_closed) {
+			kb->lid_closed = closed;
+			input_report_switch(kb->switches, SW_LID, closed);
+			input_sync(kb->switches);
+		}
+		if (!closed && !kb->powered)
+			mod_delayed_work(system_wq, &kb->detect_work, 0);
+	}
+	mutex_unlock(&kb->lock);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(ly_pm_ops, ly_suspend, ly_resume);
 
 static void ly_shutdown(struct serdev_device *serdev)
 {
@@ -958,6 +1024,7 @@ static struct serdev_device_driver ly_driver = {
 		.name = "lenovo-yoga-keyboard",
 		.of_match_table = ly_of_match,
 		.dev_groups = ly_groups,
+		.pm = pm_sleep_ptr(&ly_pm_ops),
 	},
 };
 module_serdev_device_driver(ly_driver);
