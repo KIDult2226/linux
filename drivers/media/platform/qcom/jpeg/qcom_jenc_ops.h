@@ -47,6 +47,8 @@ struct qcom_jpeg_hw_ops {
 	irqreturn_t (*hw_irq_bot)(int irq_num, void *data);
 };
 
+void qcom_jpeg_quiesce_hw(struct qcom_jenc_dev *jenc);
+
 extern const struct qcom_jpeg_hw_ops qcom_jpeg_default_ops;
 
 #endif /* QCOM_JENC_OPS_H */

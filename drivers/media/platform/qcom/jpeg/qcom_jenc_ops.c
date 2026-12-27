@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/math64.h>
 #include <linux/moduleparam.h>
 #include <linux/pm_opp.h>
@@ -115,7 +116,7 @@ static const u32 jpeg_v420_scale_out_cfg[] = {
 
 static bool recovery_reset;
 module_param(recovery_reset, bool, 0644);
-MODULE_PARM_DESC(recovery_reset, "Attempt HW reset recovery after STOP_ACK timeout (default: false, diagnostic-first)");
+MODULE_PARM_DESC(recovery_reset, "Legacy debug toggle (STOP_ACK timeout always attempts NRT-awake drain reset before buffer release)");
 
 #define JPEG_DQT_SHIFT		20
 
@@ -581,7 +582,9 @@ static void jpeg_clear_hw_queues(struct qcom_jenc_dev *jenc)
 
 static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
 {
-	unsigned long clk_jpeg = 0, clk_cnoc = 0, clk_sf = 0;
+	unsigned long clk_jpeg = 0, clk_cnoc = 0;
+	struct clk *sf_clk = NULL;
+	int sf_clk_en = 0;
 	unsigned long flags;
 	bool actx_set;
 	u32 pending;
@@ -609,8 +612,10 @@ static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
 		else if (!strcmp(jenc->clks[i].id, "cnoc_axi"))
 			clk_cnoc = clk_get_rate(jenc->clks[i].clk);
 		else if (!strcmp(jenc->clks[i].id, "sf_axi"))
-			clk_sf = clk_get_rate(jenc->clks[i].clk);
+			sf_clk = jenc->clks[i].clk;
 	}
+	if (sf_clk)
+		sf_clk_en = __clk_is_enabled(sf_clk);
 
 	dev_err(jenc->dev,
 		"%s: INT_STATUS=0x%08x(done=%u stop_ack=%u rst_ack=%u err=0x%x) "
@@ -626,10 +631,11 @@ static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
 		fe_cfg, we_cfg, enc_cfg, out_size);
 	dev_err(jenc->dev,
 		"%s: actx=%d ref=%d pending=0x%08x icc_en=%d icc_active=%d "
-		"rec_rst=%d clk_jpeg=%lu clk_cnoc=%lu clk_sf=%lu\n",
+		"rec_rst=%d nrt_held=%d cpas_nrt_en=%d sf_clk_en=%d clk_jpeg=%lu clk_cnoc=%lu\n",
 		reason, actx_set, atomic_read(&jenc->ref_count), pending,
 		qcom_jpeg_icc_enabled(), jenc->icc_active,
-		READ_ONCE(recovery_reset), clk_jpeg, clk_cnoc, clk_sf);
+		READ_ONCE(recovery_reset), jenc->nrt_held,
+		qcom_jpeg_cpas_nrt_enabled(), sf_clk_en, clk_jpeg, clk_cnoc);
 }
 
 static int jpeg_reset_hw_wait(struct qcom_jenc_dev *jenc, const char *reason)
@@ -665,6 +671,7 @@ static int jpeg_reset_hw_wait(struct qcom_jenc_dev *jenc, const char *reason)
 static int jpeg_init(struct qcom_jenc_dev *jenc)
 {
 	u32 hw_ver;
+	unsigned long flags;
 	int rc;
 
 	if (WARN_ON_ONCE(!jenc || !jenc->dev || !jenc->jpeg_base))
@@ -681,6 +688,10 @@ static int jpeg_init(struct qcom_jenc_dev *jenc)
 		jpeg_bits_get(JPEG_V420_HW_VER_STEP_MSK, hw_ver));
 
 	jpeg_clear_hw_queues(jenc);
+
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	jenc->pending_irq_status = 0;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
 	jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, JPEG_SET_U32);
 	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_MASK, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_SET_U32);
@@ -699,6 +710,14 @@ static void jpeg_stop(struct qcom_jenc_dev *jenc)
 {
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_HW_START_MSK, 0);
 	jpeg_clear_hw_queues(jenc);
+}
+
+void qcom_jpeg_quiesce_hw(struct qcom_jenc_dev *jenc)
+{
+	if (!jenc || !jenc->jpeg_base)
+		return;
+
+	jpeg_stop(jenc);
 }
 
 static int jpeg_deinit(struct qcom_jenc_dev *jenc)
@@ -726,15 +745,22 @@ static int jpeg_deinit(struct qcom_jenc_dev *jenc)
 		rc = -ETIME;
 
 		/*
-		 * Diagnostic-first: preserve the timed-out register state
-		 * unless recovery_reset is explicitly enabled to attempt a
-		 * domain/core reset while IRQ is still enabled.
+		 * Drain stalled NRT DMA before buffers can be unmapped:
+		 * pm_runtime_put_sync() runs after jpeg_deinit() returns, so
+		 * the CPAS NRT bridge hold (and NRT Q-channel) is still active
+		 * here.  Attempt reset+queue clear unconditionally on STOP_ACK
+		 * timeout regardless of recovery_reset diagnostic preference.
 		 */
-		if (READ_ONCE(recovery_reset) &&
-		    !jpeg_reset_hw_wait(jenc, "encoder HW recovery reset timeout")) {
+		if (!jpeg_reset_hw_wait(jenc, "encoder HW recovery reset timeout")) {
 			jpeg_clear_hw_queues(jenc);
 			dev_warn(jenc->dev,
-				 "recovered encoder via HW reset after stop timeout\n");
+				 "recovered encoder via HW reset after stop timeout: CORE_STATE=0x%08x nrt_held=%d\n",
+				 jpeg_io_read(jenc, JPEG_V420_REG_ENC_CORE_STATE),
+				 jenc->nrt_held);
+		} else {
+			dev_err(jenc->dev,
+				"encoder HW reset recovery failed after stop timeout: nrt_held=%d DMA drain unconfirmed\n",
+				jenc->nrt_held);
 		}
 	}
 
@@ -1661,6 +1687,14 @@ static int op_jpeg_acquire(struct jenc_context *ectx, struct vb2_queue *q)
 			dev_err(jenc->dev, "PM runtime get failed\n");
 			atomic_dec(&jenc->ref_count);
 			return rc;
+		}
+
+		{
+			unsigned long flags;
+
+			spin_lock_irqsave(&jenc->hw_lock, flags);
+			jenc->pending_irq_status = 0;
+			spin_unlock_irqrestore(&jenc->hw_lock, flags);
 		}
 
 		enable_irq(jenc->irq);

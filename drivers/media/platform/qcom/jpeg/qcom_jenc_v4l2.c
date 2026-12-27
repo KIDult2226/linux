@@ -671,16 +671,19 @@ static void bop_jpeg_vb2_stop_streaming(struct vb2_queue *q)
 	struct jenc_context *ectx = vb2_get_drv_priv(q);
 	struct qcom_jenc_dev *jenc = ectx->jenc;
 	const struct qcom_jpeg_hw_ops *hw = jenc->res->hw_ops;
-	bool do_release;
+	bool do_release, was_active;
+	unsigned long flags;
 
 	mutex_lock(&jenc->dev_mutex);
-
-	jpeg_v4l2_work_stop(ectx, VB2_BUF_STATE_ERROR);
 
 	if (V4L2_TYPE_IS_OUTPUT(q->type))
 		ectx->src_streaming = false;
 	else
 		ectx->dst_streaming = false;
+
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	was_active = (jenc->actx == ectx);
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
 	/*
 	 * Release the hardware only after both queues stopped streaming.
@@ -697,23 +700,39 @@ static void bop_jpeg_vb2_stop_streaming(struct vb2_queue *q)
 	mutex_unlock(&jenc->dev_mutex);
 
 	/*
-	 * hw_release() calls jpeg_deinit() which issues HW_STOP and waits for
-	 * the STOP_ACK interrupt completion.  It must be called outside
-	 * dev_mutex to avoid a deadlock: the threaded IRQ handler acquires
-	 * dev_mutex before signalling the completion.
+	 * Quiesce/detach IRQ and works BEFORE returning buffers to vb2:
+	 * vb2 unmaps DMA planes after stop_streaming() returns, so no DMA
+	 * may still be in flight on this queue's buffers afterwards.
+	 * Never hold dev_mutex or hw_lock across synchronize_irq(),
+	 * cancel_work_sync() or hw_release() (waits for STOP_ACK on stop_complete).
 	 */
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	if (jenc->actx == ectx)
+		jenc->actx = NULL;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
+
+	synchronize_irq(jenc->irq);
+	cancel_work_sync(&ectx->stop_work);
+	cancel_work_sync(&ectx->finish_work);
+
 	if (do_release) {
-		unsigned long flags;
-
-		spin_lock_irqsave(&jenc->hw_lock, flags);
-		if (jenc->actx == ectx)
-			jenc->actx = NULL;
-		spin_unlock_irqrestore(&jenc->hw_lock, flags);
-
-		cancel_work_sync(&ectx->stop_work);
-		cancel_work_sync(&ectx->finish_work);
+		/* Runs jpeg_deinit() (incl. NRT-awake reset on STOP_ACK timeout)
+		 * before pm_runtime_put_sync() drops the CPAS NRT hold.
+		 */
 		hw->hw_release(ectx, q);
+	} else if (was_active) {
+		/* First queue stopped while a job of this context was active:
+		 * stop engine and clear fetch/write queues while PM/NRT are
+		 * still held, without consuming STOP_ACK needed by the second
+		 * queue's hw_release()->jpeg_deinit().
+		 */
+		qcom_jpeg_quiesce_hw(jenc);
+		synchronize_irq(jenc->irq);
 	}
+
+	mutex_lock(&jenc->dev_mutex);
+	jpeg_v4l2_work_stop(ectx, VB2_BUF_STATE_ERROR);
+	mutex_unlock(&jenc->dev_mutex);
 }
 
 static const struct vb2_ops qcom_jpeg_v4l2_vb2_ops = {
@@ -1083,20 +1102,23 @@ static int fop_jpeg_file_release(struct file *file)
 	unsigned long flags;
 
 	/*
-	 * Ensure the threaded IRQ handler cannot dereference this context
-	 * after it is freed.  Clear jenc->actx under hw_lock before
-	 * cancelling work and releasing the m2m context.
+	 * v4l2_m2m_ctx_release() tears down both vb2 queues, running
+	 * bop_jpeg_vb2_stop_streaming() (drain/quiesce before buffers return).
+	 * Do NOT clear jenc->actx before that so stop_streaming() still sees
+	 * was_active for an in-flight job.  Cancel queued works outside locks.
 	 */
-	spin_lock_irqsave(&jenc->hw_lock, flags);
-	if (jenc->actx == ectx)
-		jenc->actx = NULL;
-	spin_unlock_irqrestore(&jenc->hw_lock, flags);
-
 	cancel_work_sync(&ectx->stop_work);
 	cancel_work_sync(&ectx->finish_work);
 
 	v4l2_m2m_ctx_release(ectx->fh.m2m_ctx);
 	v4l2_m2m_put(m2m_dev);
+
+	/* Ensure no IRQ handler can dereference ectx after it is freed. */
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	if (jenc->actx == ectx)
+		jenc->actx = NULL;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
+	synchronize_irq(jenc->irq);
 	v4l2_ctrl_handler_free(&ectx->ctrl_hdl);
 	v4l2_fh_del(&ectx->fh, file);
 	v4l2_fh_exit(&ectx->fh);

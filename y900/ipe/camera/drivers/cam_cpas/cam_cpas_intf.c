@@ -7,6 +7,7 @@
 #include <linux/of.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/qcom_cam_cpas_nrt.h>
 #include <linux/platform_device.h>
 
 #include <media/v4l2-event.h>
@@ -1589,6 +1590,9 @@ static int cam_cpas_subdev_register(struct platform_device *pdev)
 	return rc;
 }
 
+static void cam_cpas_nrt_bridge_init(struct platform_device *pdev);
+static void cam_cpas_nrt_bridge_exit(void);
+
 static int cam_cpas_dev_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
 {
@@ -1651,10 +1655,12 @@ static int cam_cpas_dev_component_bind(struct device *dev,
 		hw_caps->cpas_version.incr, hw_caps->camera_capability);
 
 	cam_ddr_info_create_sysfs();
+	cam_cpas_nrt_bridge_init(pdev);
 
-	return rc;
+	return 0;
 
 error_hw_remove:
+	cam_cpas_nrt_bridge_exit();
 	cam_cpas_hw_remove(g_cpas_intf->hw_intf);
 error_destroy_mem:
 	mutex_destroy(&g_cpas_intf->intf_lock);
@@ -1662,6 +1668,164 @@ error_destroy_mem:
 	g_cpas_intf = NULL;
 	CAM_ERR(CAM_CPAS, "CPAS component bind failed");
 	return rc;
+}
+
+static DEFINE_MUTEX(cam_cpas_nrt_client_lock);
+static uint32_t cam_cpas_nrt_client_handle;
+static bool cam_cpas_nrt_client_registered;
+static bool cam_cpas_nrt_bridge_registered;
+static unsigned int cam_cpas_nrt_client_refs;
+
+static int cam_cpas_nrt_provider_get(void *priv)
+{
+	struct cam_ahb_vote ahb_vote = { 0 };
+	struct cam_axi_vote axi_vote = { 0 };
+	int rc = 0;
+
+	mutex_lock(&cam_cpas_nrt_client_lock);
+	if (!cam_cpas_nrt_client_registered) {
+		rc = -ENODEV;
+		goto out;
+	}
+
+	if (cam_cpas_nrt_client_refs > 0) {
+		cam_cpas_nrt_client_refs++;
+		goto out;
+	}
+
+	ahb_vote.type = CAM_VOTE_ABSOLUTE;
+	ahb_vote.vote.level = CAM_LOWSVS_VOTE;
+	axi_vote.num_paths = 1;
+	axi_vote.axi_path[0].path_data_type = CAM_CPAS_API_PATH_DATA_STD_START;
+	axi_vote.axi_path[0].transac_type = CAM_AXI_TRANSACTION_READ;
+	axi_vote.axi_path[0].camnoc_bw = CAM_CPAS_DEFAULT_AXI_BW;
+	axi_vote.axi_path[0].mnoc_ab_bw = CAM_CPAS_DEFAULT_AXI_BW;
+	axi_vote.axi_path[0].mnoc_ib_bw = CAM_CPAS_DEFAULT_AXI_BW;
+
+	rc = cam_cpas_start(cam_cpas_nrt_client_handle, &ahb_vote, &axi_vote);
+	if (rc) {
+		CAM_ERR(CAM_CPAS, "CPAS NRT bridge cam_cpas_start failed rc=%d", rc);
+		goto out;
+	}
+	cam_cpas_nrt_client_refs = 1;
+	CAM_DBG(CAM_CPAS, "CPAS NRT bridge started client_handle=%u",
+		cam_cpas_nrt_client_handle);
+
+out:
+	mutex_unlock(&cam_cpas_nrt_client_lock);
+	return rc;
+}
+
+static int cam_cpas_nrt_provider_put(void *priv)
+{
+	int rc = 0;
+
+	mutex_lock(&cam_cpas_nrt_client_lock);
+	if (WARN_ON(cam_cpas_nrt_client_refs == 0)) {
+		rc = -EINVAL;
+		goto out;
+	}
+
+	cam_cpas_nrt_client_refs--;
+	if (cam_cpas_nrt_client_refs == 0) {
+		rc = cam_cpas_stop(cam_cpas_nrt_client_handle);
+		if (rc)
+			CAM_ERR(CAM_CPAS, "CPAS NRT bridge cam_cpas_stop failed rc=%d", rc);
+	}
+
+out:
+	mutex_unlock(&cam_cpas_nrt_client_lock);
+	return rc;
+}
+
+static const struct qcom_cam_cpas_nrt_ops cam_cpas_nrt_ops = {
+	.owner = THIS_MODULE,
+	.get = cam_cpas_nrt_provider_get,
+	.put = cam_cpas_nrt_provider_put,
+};
+
+static void cam_cpas_nrt_bridge_exit(void)
+{
+	/*
+	 * Keep lock order: bridge mutex -> NRT client mutex -> cpas hw_mutex.
+	 * Never hold NRT client mutex while unregistering from the bridge.
+	 */
+	if (cam_cpas_nrt_bridge_registered) {
+		qcom_cam_cpas_nrt_unregister(&cam_cpas_nrt_ops);
+		cam_cpas_nrt_bridge_registered = false;
+	}
+
+	mutex_lock(&cam_cpas_nrt_client_lock);
+	if (cam_cpas_nrt_client_registered) {
+		if (WARN_ON(cam_cpas_nrt_client_refs != 0)) {
+			cam_cpas_stop(cam_cpas_nrt_client_handle);
+			cam_cpas_nrt_client_refs = 0;
+		}
+		if (CAM_CPAS_INTF_INITIALIZED()) {
+			int rc = cam_cpas_unregister_client(cam_cpas_nrt_client_handle);
+
+			if (rc)
+				CAM_ERR(CAM_CPAS,
+					"CPAS NRT bridge unregister_client rc=%d", rc);
+		}
+		cam_cpas_nrt_client_registered = false;
+		cam_cpas_nrt_client_handle = 0;
+	}
+	mutex_unlock(&cam_cpas_nrt_client_lock);
+}
+
+static void cam_cpas_nrt_bridge_init(struct platform_device *pdev)
+{
+	struct cam_cpas_register_params params;
+	uint32_t cell_index;
+	int rc = -ENODEV;
+
+	cam_cpas_nrt_client_registered = false;
+	cam_cpas_nrt_client_handle = 0;
+	cam_cpas_nrt_client_refs = 0;
+	cam_cpas_nrt_bridge_registered = false;
+
+	/*
+	 * client-id-based DT client-names already list jpeg-enc0 and jpeg-enc1.
+	 * Downstream SPECTRA_JPEG is not built for qcs9100 and mainline qcom-jenc
+	 * never registers with CPAS, so these slots are unclaimed without any DT
+	 * edits.  Reuse of an already-claimed slot fails with -EPERM and falls
+	 * back cleanly.
+	 */
+	for (cell_index = 0; cell_index < 2; cell_index++) {
+		memset(&params, 0, sizeof(params));
+		memcpy(params.identifier, "jpeg-enc", sizeof("jpeg-enc"));
+		params.cell_index = cell_index;
+		params.dev = &pdev->dev;
+		rc = cam_cpas_register_client(&params);
+		if (!rc)
+			break;
+		CAM_DBG(CAM_CPAS, "jpeg-enc%u CPAS slot unavailable rc=%d",
+			cell_index, rc);
+	}
+
+	if (rc) {
+		CAM_ERR(CAM_CPAS,
+			"No unclaimed jpeg-enc CPAS client slot for NRT bridge rc=%d; bridge disabled",
+			rc);
+		return;
+	}
+
+	cam_cpas_nrt_client_handle = params.client_handle;
+	cam_cpas_nrt_client_registered = true;
+
+	rc = qcom_cam_cpas_nrt_register(&cam_cpas_nrt_ops, NULL);
+	if (rc) {
+		CAM_ERR(CAM_CPAS, "qcom_cam_cpas_nrt_register failed rc=%d", rc);
+		cam_cpas_unregister_client(params.client_handle);
+		cam_cpas_nrt_client_registered = false;
+		cam_cpas_nrt_client_handle = 0;
+		return;
+	}
+
+	cam_cpas_nrt_bridge_registered = true;
+	pr_info("Y900-CAM: CPAS NRT bridge registered on jpeg-enc%u handle=%u\n",
+		params.cell_index, params.client_handle);
 }
 
 static void cam_cpas_dev_component_unbind(struct device *dev,
@@ -1672,6 +1836,7 @@ static void cam_cpas_dev_component_unbind(struct device *dev,
 		return;
 	}
 
+	cam_cpas_nrt_bridge_exit();
 	cam_ddr_info_remove_sysfs();
 	mutex_lock(&g_cpas_intf->intf_lock);
 	g_cpas_intf->probe_done = false;

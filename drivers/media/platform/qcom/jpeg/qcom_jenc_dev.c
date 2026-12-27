@@ -13,6 +13,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
+#include <linux/qcom_cam_cpas_nrt.h>
 #include <linux/slab.h>
 
 #include <media/v4l2-mem2mem.h>
@@ -34,6 +35,15 @@ MODULE_PARM_DESC(icc_enable, "Vote AHB and CAMNOC SF interconnects during JPEG r
 bool qcom_jpeg_icc_enabled(void)
 {
 	return READ_ONCE(jenc_icc_enable);
+}
+
+static bool jenc_cpas_nrt_enable = true;
+module_param_named(cpas_nrt_enable, jenc_cpas_nrt_enable, bool, 0644);
+MODULE_PARM_DESC(cpas_nrt_enable, "Hold CPAS NRT path via CPAS NRT bridge during JPEG runtime resume");
+
+bool qcom_jpeg_cpas_nrt_enabled(void)
+{
+	return READ_ONCE(jenc_cpas_nrt_enable);
 }
 
 enum jpeg_opp_clks_id {
@@ -214,6 +224,10 @@ static int qcom_jpeg_pm_suspend(struct device *dev)
 
 	qcom_jpeg_clk_off(jenc);
 	qcom_jpeg_icc_off(jenc);
+	if (jenc->nrt_held) {
+		jenc->nrt_held = false;
+		qcom_cam_cpas_nrt_put();
+	}
 	qcom_jpeg_camss_put(jenc);
 
 	return 0;
@@ -228,8 +242,26 @@ static int qcom_jpeg_pm_resume(struct device *dev)
 	if (rc)
 		return rc;
 
+	jenc->nrt_held = false;
+	if (qcom_jpeg_cpas_nrt_enabled()) {
+		rc = qcom_cam_cpas_nrt_get();
+		if (rc == 1) {
+			jenc->nrt_held = true;
+		} else if (rc < 0) {
+			dev_err(jenc->dev, "CPAS NRT bridge get failed: %d\n", rc);
+			qcom_jpeg_camss_put(jenc);
+			return rc;
+		} else {
+			dev_warn_once(jenc->dev, "CPAS NRT bridge provider not available; continuing without CPAS NRT hold\n");
+		}
+	}
+
 	rc = qcom_jpeg_icc_on(jenc);
 	if (rc) {
+		if (jenc->nrt_held) {
+			jenc->nrt_held = false;
+			qcom_cam_cpas_nrt_put();
+		}
 		qcom_jpeg_camss_put(jenc);
 		return rc;
 	}
@@ -237,6 +269,10 @@ static int qcom_jpeg_pm_resume(struct device *dev)
 	rc = qcom_jpeg_clk_on(jenc);
 	if (rc) {
 		qcom_jpeg_icc_off(jenc);
+		if (jenc->nrt_held) {
+			jenc->nrt_held = false;
+			qcom_cam_cpas_nrt_put();
+		}
 		qcom_jpeg_camss_put(jenc);
 		return rc;
 	}

@@ -67,6 +67,7 @@ struct qcom_jenc_dev {
 	struct icc_path			*icc_ahb;
 	struct icc_path			*icc_sf;
 	bool				icc_active;
+	bool				nrt_held;
 	bool				has_opp;
 	unsigned long			max_freq;
 	unsigned long			opt_freq;
@@ -115,5 +116,6 @@ struct jenc_context {
 };
 
 bool qcom_jpeg_icc_enabled(void);
+bool qcom_jpeg_cpas_nrt_enabled(void);
 
 #endif
