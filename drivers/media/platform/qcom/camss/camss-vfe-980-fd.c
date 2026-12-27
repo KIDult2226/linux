@@ -16,6 +16,10 @@
 #define VFE980_CC131_MODULE_CFG		0x6460
 #define VFE980_CC131_COEFF_BASE		0x6468
 #define VFE980_WB141_GAIN_BASE		0xe068
+#define VFE980_CG142_GAIN0_REG		0xda70
+#define VFE980_CG142_GAIN1_REG		0xda74
+#define VFE980_CG142_BLS_BASE		0xda78
+#define VFE980_CG142_OFFSET_BASE	0xda88
 
 #define VFE980_GLUT_DMI_CFG		0x6b08
 #define VFE980_GLUT_DMI_LUT_CFG		0x6b0c
@@ -199,6 +203,12 @@ void vfe980_fd_iq_init(struct vfe_device *vfe)
 	iq->abf_strength = 32;
 	for (ch = 0; ch < VFE980_FD_WB141_WORDS; ch++)
 		iq->wb141[ch] = VFE980_FD_WB141_GAIN_UNITY;
+	/* TFEChannelGain142 verified defaults: gains 0x462, BLS {1026,1025..}, offsets 0. */
+	for (ch = 0; ch < 4; ch++) {
+		iq->bls_gain[0][ch] = 0x462;
+		iq->bls_gain[1][ch] = (ch == 0) ? 1026 : 1025;
+		iq->bls_gain[2][ch] = 0;
+	}
 	memcpy(iq->cc131, vfe980_fd_default_cc131, sizeof(iq->cc131));
 	for (ch = 0; ch < 3; ch++)
 		memcpy(iq->glut[ch], vfe980_fd_default_srgb_lut, sizeof(iq->glut[ch]));
@@ -352,6 +362,37 @@ static void vfe980_fd_write_iq_locked(struct vfe_device *vfe, u32 dirty,
 			writel(VFE980_ABF_MODULE_EN_VAL,
 			       vfe->base + VFE980_ABF_MODULE_CFG);
 			iq->abf_bank = bank;
+		}
+	}
+
+	if (dirty & VFE980_FD_DIRTY_BLS_GAIN) {
+		/*
+		 * TFEChannelGain142 (verified libcamxhwlfrontend.so
+		 * TFEChannelGain142Apollo980 PackIQRegisterSetting):
+		 *  - 0xda70: [14:0] gain0, [30:16] gain1; bit15/bit31 preserved.
+		 *  - 0xda74: [14:0] gain2, [30:16] gain3; bit15/bit31 preserved.
+		 *  - 0xda78..0xda84 (BLS) & 0xda88..0xda94 (offsets):
+		 *    [15:0] value, [23:16] zeroed, [31:24] preserved.
+		 */
+		u32 g01 = (readl(vfe->base + VFE980_CG142_GAIN0_REG) & 0x80008000U) |
+			((u32)(iq->bls_gain[0][0] & 0x7fffU)) |
+			((u32)(iq->bls_gain[0][1] & 0x7fffU) << 16);
+		u32 g23 = (readl(vfe->base + VFE980_CG142_GAIN1_REG) & 0x80008000U) |
+			((u32)(iq->bls_gain[0][2] & 0x7fffU)) |
+			((u32)(iq->bls_gain[0][3] & 0x7fffU) << 16);
+
+		writel(g01, vfe->base + VFE980_CG142_GAIN0_REG);
+		writel(g23, vfe->base + VFE980_CG142_GAIN1_REG);
+		for (i = 0; i < VFE980_FD_BLS_GAIN_CHANNELS; i++) {
+			u32 off_bls = VFE980_CG142_BLS_BASE + i * 4;
+			u32 off_off = VFE980_CG142_OFFSET_BASE + i * 4;
+
+			writel((readl(vfe->base + off_bls) & 0xff000000U) |
+			       (u32)(iq->bls_gain[1][i] & 0xffffU),
+			       vfe->base + off_bls);
+			writel((readl(vfe->base + off_off) & 0xff000000U) |
+			       (u32)(iq->bls_gain[2][i] & 0xffffU),
+			       vfe->base + off_off);
 		}
 	}
 }
@@ -733,6 +774,7 @@ bool vfe980_fd_apply_pending_iq(struct vfe_device *vfe)
 #define V4L2_CID_QCOM_IFE980_ABF451_STRENGTH	(V4L2_CID_USER_BASE + 0x1006)
 #define V4L2_CID_QCOM_IFE980_WB141		(V4L2_CID_USER_BASE + 0x1007)
 #define V4L2_CID_QCOM_IFE980_CAF_STATS		(V4L2_CID_USER_BASE + 0x1008)
+#define V4L2_CID_QCOM_IFE980_BLS_GAIN		(V4L2_CID_USER_BASE + 0x1009)
 
 static int vfe980_fd_s_ctrl(struct v4l2_ctrl *ctrl)
 {
@@ -740,21 +782,24 @@ static int vfe980_fd_s_ctrl(struct v4l2_ctrl *ctrl)
 	struct vfe_device *vfe = to_vfe(line);
 	struct vfe980_fd_iq *iq = &vfe->fd_iq;
 	unsigned long flags;
-	u32 gain_q8;
+	u32 wb_gain;
 
 	spin_lock_irqsave(&iq->lock, flags);
 	switch (ctrl->id) {
 	case V4L2_CID_RED_BALANCE:
-		gain_q8 = clamp_t(u32, (ctrl->val + 2) >> 2, 0, 2047);
-		iq->cc131[5] = gain_q8;
-		iq->cc131[9] = 1;
-		iq->dirty |= VFE980_FD_DIRTY_CC131;
+		/* V4L2 Q10 (1024 = 1x) matches WB141 Q10 unity (0x400 = 1024). */
+		wb_gain = clamp_t(u32, ctrl->val, 1U, VFE980_FD_WB141_GAIN_MAX);
+		iq->wb141[iq->swap_rb ? 1 : 2] = wb_gain;
+		iq->dirty |= VFE980_FD_DIRTY_WB141;
 		break;
 	case V4L2_CID_BLUE_BALANCE:
-		gain_q8 = clamp_t(u32, (ctrl->val + 2) >> 2, 0, 2047);
-		iq->cc131[2] = (iq->cc131[2] & 0x0000ffff) | (gain_q8 << 16);
-		iq->cc131[9] = 1;
-		iq->dirty |= VFE980_FD_DIRTY_CC131;
+		wb_gain = clamp_t(u32, ctrl->val, 1U, VFE980_FD_WB141_GAIN_MAX);
+		iq->wb141[iq->swap_rb ? 2 : 1] = wb_gain;
+		iq->dirty |= VFE980_FD_DIRTY_WB141;
+		break;
+	case V4L2_CID_QCOM_IFE980_BLS_GAIN:
+		memcpy(iq->bls_gain, ctrl->p_new.p_u16, sizeof(iq->bls_gain));
+		iq->dirty |= VFE980_FD_DIRTY_BLS_GAIN;
 		break;
 	case V4L2_CID_QCOM_IFE980_CC131:
 		memcpy(iq->cc131, ctrl->p_new.p_u32, sizeof(iq->cc131));
@@ -911,6 +956,18 @@ static const struct v4l2_ctrl_config vfe980_fd_abf451_strength_ctrl = {
 	.def = 32,
 };
 
+static const struct v4l2_ctrl_config vfe980_fd_bls_gain_ctrl = {
+	.ops = &vfe980_fd_ctrl_ops,
+	.id = V4L2_CID_QCOM_IFE980_BLS_GAIN,
+	.name = "IFE980 ChannelGain142 BLS/Gain",
+	.type = V4L2_CTRL_TYPE_U16,
+	.min = 0,
+	.max = 0xffff,
+	.step = 1,
+	.def = 0,
+	.dims = { VFE980_FD_BLS_GAIN_GROUPS, VFE980_FD_BLS_GAIN_CHANNELS },
+};
+
 static const struct v4l2_ctrl_config vfe980_fd_ae_bg_stats_ctrl = {
 	.ops = &vfe980_fd_ctrl_ops,
 	.id = V4L2_CID_QCOM_IFE980_AE_BG_STATS,
@@ -938,10 +995,10 @@ static const struct v4l2_ctrl_config vfe980_fd_caf_stats_ctrl = {
 int vfe980_fd_init_ctrls(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
-	struct v4l2_ctrl *cc131_ctrl, *glut_ctrl, *lsc_ctrl;
+	struct v4l2_ctrl *cc131_ctrl, *glut_ctrl, *lsc_ctrl, *bls_ctrl;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(&line->ctrls, 11);
+	ret = v4l2_ctrl_handler_init(&line->ctrls, 16);
 	if (ret)
 		return ret;
 
@@ -958,6 +1015,7 @@ int vfe980_fd_init_ctrls(struct vfe_line *line)
 	v4l2_ctrl_new_custom(&line->ctrls, &vfe980_fd_abf451_strength_ctrl, NULL);
 	v4l2_ctrl_new_custom(&line->ctrls, &vfe980_fd_wb141_ctrl, NULL);
 	v4l2_ctrl_new_custom(&line->ctrls, &vfe980_fd_caf_stats_ctrl, NULL);
+	bls_ctrl = v4l2_ctrl_new_custom(&line->ctrls, &vfe980_fd_bls_gain_ctrl, NULL);
 
 	if (line->ctrls.error) {
 		ret = line->ctrls.error;
@@ -974,6 +1032,9 @@ int vfe980_fd_init_ctrls(struct vfe_line *line)
 	if (lsc_ctrl)
 		memcpy(lsc_ctrl->p_cur.p_u16, vfe->fd_iq.lsc_mesh,
 		       sizeof(vfe->fd_iq.lsc_mesh));
+	if (bls_ctrl)
+		memcpy(bls_ctrl->p_cur.p_u16, vfe->fd_iq.bls_gain,
+		       sizeof(vfe->fd_iq.bls_gain));
 
 	line->subdev.ctrl_handler = &line->ctrls;
 	return 0;
