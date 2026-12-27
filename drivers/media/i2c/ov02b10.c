@@ -579,7 +579,7 @@ static int ov02b10_read_otp(struct ov02b10 *sensor)
 	if (ret)
 		return ret;
 
-	for (off = 0; off < OV02B10_OTP_SIZE; off += chunk_max) {
+	for (off = 0; off < OV02B10_OTP_SIZE; ) {
 		u32 n = min_t(u32, chunk_max, OV02B10_OTP_SIZE - off);
 
 		ret = i2c_smbus_read_i2c_block_data(client, (u8)off, (u8)n,
@@ -589,6 +589,7 @@ static int ov02b10_read_otp(struct ov02b10 *sensor)
 				ret = -EIO;
 			break;
 		}
+		off += n;
 	}
 	if (off == OV02B10_OTP_SIZE)
 		ret = 0;
@@ -608,7 +609,8 @@ static int ov02b10_nvmem_reg_read(void *priv, unsigned int offset,
 {
 	struct ov02b10 *sensor = priv;
 
-	if (!sensor->otp_valid || offset + bytes > OV02B10_OTP_SIZE)
+	if (!sensor->otp_valid || offset > OV02B10_OTP_SIZE ||
+	    bytes > OV02B10_OTP_SIZE - offset)
 		return -EINVAL;
 
 	memcpy(val, sensor->otp + offset, bytes);
