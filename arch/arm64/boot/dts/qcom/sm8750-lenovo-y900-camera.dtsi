@@ -318,6 +318,13 @@
 			};
 		};
 	};
+
+	eeprom@50 {
+		compatible = "atmel,24c64";
+		reg = <0x50>;
+		vcc-supply = <&vreg_l10b_camera>;
+		read-only;
+	};
 };
 
 &csiphy2 {
@@ -373,6 +380,13 @@
 				remote-endpoint = <&csiphy3_in>;
 			};
 		};
+	};
+
+	eeprom@50 {
+		compatible = "atmel,24c32";
+		reg = <0x50>;
+		vcc-supply = <&vreg_l3n_camera>;
+		read-only;
 	};
 };
 

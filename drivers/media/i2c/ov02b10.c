@@ -11,6 +11,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/nvmem-provider.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-async.h>
@@ -31,6 +32,8 @@
 #define OV02B10_EXPOSURE_MARGIN	7
 #define OV02B10_PAGE		0xfd
 #define OV02B10_LATCH		0xfe
+#define OV02B10_OTP_PAGE	0x06
+#define OV02B10_OTP_SIZE	32
 
 struct ov02b10_reg {
 	u8 reg;
@@ -47,6 +50,8 @@ struct ov02b10 {
 	struct clk *xclk;
 	struct gpio_desc *reset;
 	struct regulator_bulk_data supplies[2];
+	u8 otp[OV02B10_OTP_SIZE];
+	bool otp_valid;
 };
 
 /* Public 24-MHz mode, with MIPI disabled until enable_streams(). */
@@ -552,6 +557,64 @@ static int ov02b10_identify(struct ov02b10 *sensor)
 	return 0;
 }
 
+/*
+ * OTP read sequence verified against qtech_ov02b10 sensormodule EEPROMDriverData
+ * memMap (and CamX camxeepromdata.cpp CreateRegisterSettingsCmd):
+ *   entry 0 (type 0, write): slave 0x78 (7-bit 0x3c), regAddr 0xfd, data 6
+ *   entry 1 (type 3, read):  slave 0x78 (7-bit 0x3c), regAddr 0x00, count 32
+ * Page 6 holds the 32-byte OTP calibration block at offsets 0x00..0x1f.  Restore
+ * page 0 immediately afterwards; never touch 0xfd during streaming.
+ */
+static int ov02b10_read_otp(struct ov02b10 *sensor)
+{
+	struct i2c_client *client = v4l2_get_subdevdata(&sensor->sd);
+	u32 chunk_max = 12, off;
+	int ret, restore_ret;
+
+	if (client->adapter->quirks && client->adapter->quirks->max_read_len)
+		chunk_max = min_t(u32, chunk_max,
+				  client->adapter->quirks->max_read_len);
+
+	ret = i2c_smbus_write_byte_data(client, OV02B10_PAGE, OV02B10_OTP_PAGE);
+	if (ret)
+		return ret;
+
+	for (off = 0; off < OV02B10_OTP_SIZE; off += chunk_max) {
+		u32 n = min_t(u32, chunk_max, OV02B10_OTP_SIZE - off);
+
+		ret = i2c_smbus_read_i2c_block_data(client, (u8)off, (u8)n,
+						    sensor->otp + off);
+		if (ret != (int)n) {
+			if (ret >= 0)
+				ret = -EIO;
+			break;
+		}
+	}
+	if (off == OV02B10_OTP_SIZE)
+		ret = 0;
+
+	restore_ret = i2c_smbus_write_byte_data(client, OV02B10_PAGE, 0);
+	if (!ret)
+		ret = restore_ret;
+	if (ret)
+		return ret;
+
+	sensor->otp_valid = true;
+	return 0;
+}
+
+static int ov02b10_nvmem_reg_read(void *priv, unsigned int offset,
+				  void *val, size_t bytes)
+{
+	struct ov02b10 *sensor = priv;
+
+	if (!sensor->otp_valid || offset + bytes > OV02B10_OTP_SIZE)
+		return -EINVAL;
+
+	memcpy(val, sensor->otp + offset, bytes);
+	return 0;
+}
+
 static int ov02b10_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -587,6 +650,37 @@ static int ov02b10_probe(struct i2c_client *client)
 	ret = ov02b10_identify(sensor);
 	if (ret)
 		goto power_off;
+
+	/* Read and cache OTP once while powered on, before streaming. */
+	{
+		struct nvmem_config otp_nvmem_cfg = {
+			.name = "ov02b10-otp",
+			.id = NVMEM_DEVID_AUTO,
+			.dev = dev,
+			.owner = THIS_MODULE,
+			.type = NVMEM_TYPE_OTP,
+			.read_only = true,
+			.root_only = false,
+			.reg_read = ov02b10_nvmem_reg_read,
+			.priv = sensor,
+			.size = OV02B10_OTP_SIZE,
+			.word_size = 1,
+			.stride = 1,
+		};
+		int otp_ret = ov02b10_read_otp(sensor);
+
+		if (otp_ret) {
+			dev_warn(dev, "OTP read failed (%d); OTP nvmem skipped\n", otp_ret);
+		} else {
+			struct nvmem_device *nvmem_dev;
+
+			nvmem_dev = devm_nvmem_register(dev, &otp_nvmem_cfg);
+			if (IS_ERR(nvmem_dev))
+				dev_warn(dev, "Failed to register OTP nvmem (%ld)\n",
+					 PTR_ERR(nvmem_dev));
+		}
+	}
+
 	ret = ov02b10_init_controls(sensor);
 	if (ret)
 		goto power_off;

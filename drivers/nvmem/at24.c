@@ -323,6 +323,8 @@ static struct device *at24_base_client_dev(struct at24_data *at24)
 static size_t at24_adjust_read_count(struct at24_data *at24,
 				      unsigned int offset, size_t count)
 {
+	struct i2c_client *base_client = to_i2c_client(at24_base_client_dev(at24));
+	const struct i2c_adapter_quirks *quirks = base_client->adapter->quirks;
 	unsigned int bits;
 	size_t remainder;
 
@@ -337,6 +339,15 @@ static size_t at24_adjust_read_count(struct at24_data *at24,
 		if (count > remainder)
 			count = remainder;
 	}
+
+	/*
+	 * regmap_bulk_read() issues a single I2C read message of `count`
+	 * bytes, which i2c-core rejects when it exceeds adapter quirks
+	 * (e.g. QCOM CCI max_read_len = 12 bytes).  Clamp to it so at24_read's
+	 * chunk loop keeps each I2C transaction within adapter limits.
+	 */
+	if (quirks && quirks->max_read_len && count > quirks->max_read_len)
+		count = quirks->max_read_len;
 
 	if (count > at24_io_limit)
 		count = at24_io_limit;
