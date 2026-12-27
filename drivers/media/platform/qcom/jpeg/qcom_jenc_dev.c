@@ -4,9 +4,11 @@
  */
 
 #include <linux/clk.h>
+#include <linux/interconnect.h>
 #include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
@@ -19,6 +21,20 @@
 #include "qcom_jenc_ops.h"
 #include "qcom_jenc_res.h"
 #include "qcom_jenc_v4l2.h"
+
+#define QCOM_JPEG_ICC_AHB_AVG_KBPS	150000
+#define QCOM_JPEG_ICC_AHB_PEAK_KBPS	300000
+#define QCOM_JPEG_ICC_SF_AVG_KBPS	524288
+#define QCOM_JPEG_ICC_SF_PEAK_KBPS	1048576
+
+static bool jenc_icc_enable = true;
+module_param_named(icc_enable, jenc_icc_enable, bool, 0644);
+MODULE_PARM_DESC(icc_enable, "Vote AHB and CAMNOC SF interconnects during JPEG runtime resume");
+
+bool qcom_jpeg_icc_enabled(void)
+{
+	return READ_ONCE(jenc_icc_enable);
+}
 
 enum jpeg_opp_clks_id {
 	JPEG_OPP_CNOC_IDX = 0,
@@ -80,6 +96,54 @@ static int qcom_jpeg_clk_init(struct qcom_jenc_dev *jenc)
 		return jenc->num_clks;
 
 	return 0;
+}
+
+static int qcom_jpeg_icc_init(struct qcom_jenc_dev *jenc)
+{
+	jenc->icc_ahb = devm_of_icc_get(jenc->dev, "ahb");
+	if (IS_ERR(jenc->icc_ahb))
+		return PTR_ERR(jenc->icc_ahb);
+
+	jenc->icc_sf = devm_of_icc_get(jenc->dev, "sf_0");
+	if (IS_ERR(jenc->icc_sf))
+		return PTR_ERR(jenc->icc_sf);
+
+	return 0;
+}
+
+static int qcom_jpeg_icc_on(struct qcom_jenc_dev *jenc)
+{
+	int rc;
+
+	if (!READ_ONCE(jenc_icc_enable)) {
+		jenc->icc_active = false;
+		return 0;
+	}
+
+	rc = icc_set_bw(jenc->icc_ahb, QCOM_JPEG_ICC_AHB_AVG_KBPS,
+			QCOM_JPEG_ICC_AHB_PEAK_KBPS);
+	if (rc)
+		return rc;
+
+	rc = icc_set_bw(jenc->icc_sf, QCOM_JPEG_ICC_SF_AVG_KBPS,
+			QCOM_JPEG_ICC_SF_PEAK_KBPS);
+	if (rc) {
+		icc_set_bw(jenc->icc_ahb, 0, 0);
+		return rc;
+	}
+
+	jenc->icc_active = true;
+	return 0;
+}
+
+static void qcom_jpeg_icc_off(struct qcom_jenc_dev *jenc)
+{
+	if (!jenc->icc_active)
+		return;
+
+	icc_set_bw(jenc->icc_sf, 0, 0);
+	icc_set_bw(jenc->icc_ahb, 0, 0);
+	jenc->icc_active = false;
 }
 
 static int qcom_jpeg_clk_on(struct qcom_jenc_dev *jenc)
@@ -149,6 +213,7 @@ static int qcom_jpeg_pm_suspend(struct device *dev)
 	struct qcom_jenc_dev *jenc = dev_get_drvdata(dev);
 
 	qcom_jpeg_clk_off(jenc);
+	qcom_jpeg_icc_off(jenc);
 	qcom_jpeg_camss_put(jenc);
 
 	return 0;
@@ -163,8 +228,15 @@ static int qcom_jpeg_pm_resume(struct device *dev)
 	if (rc)
 		return rc;
 
+	rc = qcom_jpeg_icc_on(jenc);
+	if (rc) {
+		qcom_jpeg_camss_put(jenc);
+		return rc;
+	}
+
 	rc = qcom_jpeg_clk_on(jenc);
 	if (rc) {
+		qcom_jpeg_icc_off(jenc);
 		qcom_jpeg_camss_put(jenc);
 		return rc;
 	}
@@ -263,6 +335,12 @@ static int qcom_jpeg_probe(struct platform_device *pdev)
 	rc = qcom_jpeg_clk_init(jenc);
 	if (rc) {
 		dev_err_probe(jenc->dev, rc, "failed to init clocks\n");
+		goto err_free_jenc;
+	}
+
+	rc = qcom_jpeg_icc_init(jenc);
+	if (rc) {
+		dev_err_probe(jenc->dev, rc, "failed to init interconnects\n");
 		goto err_free_jenc;
 	}
 

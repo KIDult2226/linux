@@ -3,7 +3,9 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/clk.h>
 #include <linux/math64.h>
+#include <linux/moduleparam.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/scatterlist.h>
@@ -110,6 +112,10 @@ static const u32 jpeg_v420_scale_out_cfg[] = {
 
 #define JPEG_RESET_TIMEOUT_MS	300
 #define JPEG_STOP_TIMEOUT_MS	200
+
+static bool recovery_reset;
+module_param(recovery_reset, bool, 0644);
+MODULE_PARM_DESC(recovery_reset, "Attempt HW reset recovery after STOP_ACK timeout (default: false, diagnostic-first)");
 
 #define JPEG_DQT_SHIFT		20
 
@@ -575,6 +581,10 @@ static void jpeg_clear_hw_queues(struct qcom_jenc_dev *jenc)
 
 static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
 {
+	unsigned long clk_jpeg = 0, clk_cnoc = 0, clk_sf = 0;
+	unsigned long flags;
+	bool actx_set;
+	u32 pending;
 	u32 int_status = jpeg_io_read(jenc, JPEG_V420_REG_INT_STATUS);
 	u32 int_mask = jpeg_io_read(jenc, JPEG_V420_REG_INT_MASK);
 	u32 hw_cmd = jpeg_io_read(jenc, JPEG_V420_REG_HW_CMD);
@@ -584,6 +594,23 @@ static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
 	u32 we_cfg = jpeg_io_read(jenc, JPEG_V420_REG_WE_CFG);
 	u32 enc_cfg = jpeg_io_read(jenc, JPEG_V420_REG_ENC_CFG);
 	u32 out_size = jpeg_io_read(jenc, JPEG_V420_REG_ENC_OUT_SIZE);
+	int i;
+
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	actx_set = !!jenc->actx;
+	pending = jenc->pending_irq_status;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
+
+	for (i = 0; i < jenc->num_clks; i++) {
+		if (!jenc->clks[i].id)
+			continue;
+		if (!strcmp(jenc->clks[i].id, "jpeg"))
+			clk_jpeg = clk_get_rate(jenc->clks[i].clk);
+		else if (!strcmp(jenc->clks[i].id, "cnoc_axi"))
+			clk_cnoc = clk_get_rate(jenc->clks[i].clk);
+		else if (!strcmp(jenc->clks[i].id, "sf_axi"))
+			clk_sf = clk_get_rate(jenc->clks[i].clk);
+	}
 
 	dev_err(jenc->dev,
 		"%s: INT_STATUS=0x%08x(done=%u stop_ack=%u rst_ack=%u err=0x%x) "
@@ -597,6 +624,12 @@ static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
 		jpeg_bits_get(JPEG_V420_IRQ_STATUS_SESION_ERROR_MSK, int_status),
 		int_mask, hw_cmd, core_cfg, core_state,
 		fe_cfg, we_cfg, enc_cfg, out_size);
+	dev_err(jenc->dev,
+		"%s: actx=%d ref=%d pending=0x%08x icc_en=%d icc_active=%d "
+		"rec_rst=%d clk_jpeg=%lu clk_cnoc=%lu clk_sf=%lu\n",
+		reason, actx_set, atomic_read(&jenc->ref_count), pending,
+		qcom_jpeg_icc_enabled(), jenc->icc_active,
+		READ_ONCE(recovery_reset), clk_jpeg, clk_cnoc, clk_sf);
 }
 
 static int jpeg_reset_hw_wait(struct qcom_jenc_dev *jenc, const char *reason)
@@ -693,11 +726,12 @@ static int jpeg_deinit(struct qcom_jenc_dev *jenc)
 		rc = -ETIME;
 
 		/*
-		 * Attempt a domain/core reset while IRQ is still enabled so a
-		 * single stop timeout does not leave the block wedged on the
-		 * shared TITAN_TOP_GDSC domain for subsequent encodes.
+		 * Diagnostic-first: preserve the timed-out register state
+		 * unless recovery_reset is explicitly enabled to attempt a
+		 * domain/core reset while IRQ is still enabled.
 		 */
-		if (!jpeg_reset_hw_wait(jenc, "encoder HW recovery reset timeout")) {
+		if (READ_ONCE(recovery_reset) &&
+		    !jpeg_reset_hw_wait(jenc, "encoder HW recovery reset timeout")) {
 			jpeg_clear_hw_queues(jenc);
 			dev_warn(jenc->dev,
 				 "recovered encoder via HW reset after stop timeout\n");

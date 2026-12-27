@@ -51,6 +51,8 @@ struct qcom_jenc_queue {
 	int				buff_id;
 };
 
+struct icc_path;
+
 struct qcom_jenc_dev {
 	struct device			*dev;
 	struct device			*camss_dev;
@@ -62,6 +64,9 @@ struct qcom_jenc_dev {
 	void __iomem			*jpeg_base;
 	struct clk_bulk_data		*clks;
 	int				num_clks;
+	struct icc_path			*icc_ahb;
+	struct icc_path			*icc_sf;
+	bool				icc_active;
 	bool				has_opp;
 	unsigned long			max_freq;
 	unsigned long			opt_freq;
@@ -108,5 +113,7 @@ struct jenc_context {
 	struct work_struct finish_work;
 	struct work_struct stop_work;
 };
+
+bool qcom_jpeg_icc_enabled(void);
 
 #endif
