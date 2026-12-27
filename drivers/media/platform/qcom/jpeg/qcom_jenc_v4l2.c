@@ -733,6 +733,12 @@ static void bop_jpeg_vb2_stop_streaming(struct vb2_queue *q)
 	mutex_lock(&jenc->dev_mutex);
 	jpeg_v4l2_work_stop(ectx, VB2_BUF_STATE_ERROR);
 	mutex_unlock(&jenc->dev_mutex);
+
+	/*
+	 * Complete the m2m job_finish work while m2m_ctx and ectx are still
+	 * alive; vb2_queue_release() frees m2m_ctx right after stop_streaming.
+	 */
+	flush_work(&ectx->finish_work);
 }
 
 static const struct vb2_ops qcom_jpeg_v4l2_vb2_ops = {
@@ -1119,6 +1125,8 @@ static int fop_jpeg_file_release(struct file *file)
 		jenc->actx = NULL;
 	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 	synchronize_irq(jenc->irq);
+	cancel_work_sync(&ectx->stop_work);
+	cancel_work_sync(&ectx->finish_work);
 	v4l2_ctrl_handler_free(&ectx->ctrl_hdl);
 	v4l2_fh_del(&ectx->fh, file);
 	v4l2_fh_exit(&ectx->fh);
