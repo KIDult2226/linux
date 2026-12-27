@@ -38,6 +38,12 @@ make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 INSTALL_MOD_PATH="$stag
 lib="$stage/usr/lib/modules/$REL"
 [ -L "$lib/build" ] && unlink "$lib/build"
 
+# Out-of-tree module dirs retain stale .o/.mod.o across config changes (e.g.
+# CONFIG_TRACEPOINTS/FTRACE changing struct module size while vermagic stays
+# identical), so always clean before building and verify this_module below.
+for oot_dir in y900/sd y900/npu y900/iris y900/gaze y900/aon-cam y900/camera/rear-main y900/audio/vi; do
+	make ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/$oot_dir" clean
+done
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/sd" modules
 install -Dm644 y900/sd/tb522fu_sd.ko "$lib/extra/tb522fu_sd.ko"
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/npu" modules
@@ -64,6 +70,7 @@ install -Dm644 y900/audio/vi/tb522fu_vi.ko "$lib/extra/tb522fu_vi.ko"
 if [[ -f "$AUDIO_INPUTS/sp-bank.bin" && -f "$AUDIO_INPUTS/sp-re.bin" ]]; then
 	audio_tmp=$(mktemp -d /tmp/loom10-audio.XXXXXX)
 	cp -a y900/audio "$audio_tmp/audio"
+	find "$audio_tmp/audio/q6apm" -type f \( -name '*.o' -o -name '*.ko' -o -name '*.mod' -o -name '*.mod.c' -o -name '*.cmd' -o -name 'modules.order' -o -name 'Module.symvers' \) -delete
 	cp "$AUDIO_INPUTS/sp-bank.bin" "$AUDIO_INPUTS/sp-re.bin" "$audio_tmp/audio/q6apm/"
 	make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$audio_tmp/audio/q6apm" modules
 	install -Dm644 "$audio_tmp/audio/q6apm/snd-q6apm.ko" "$lib/kernel/sound/soc/qcom/qdsp6/snd-q6apm.ko"
@@ -77,11 +84,27 @@ fi
 # Y900 IPE downstream camera driver (rebuilt with the kernel release so the
 # module vermagic always matches uname -r).  Route D Phase 1 uses the static DT
 # include sm8750-lenovo-y900-camera-ipe.dtsi; cam_ovl is retired.
+find "$ROOT/y900/ipe" -type f \( -name '*.o' -o -name '*.ko' -o -name '*.mod' -o -name '*.mod.c' -o -name '*.cmd' -o -name 'modules.order' -o -name 'Module.symvers' \) -delete
 printf '#define CAMERA_COMPILE_TIME "%s"\n#define CAMERA_COMPILE_HOST "y900"\n#define CAMERA_CC_VERSION "clang"\n' "$(date -u +%FT%TZ)" > y900/ipe/cam_generated_h
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 \
 	M="$ROOT/y900/ipe" CAMERA_KERNEL_ROOT="$ROOT/y900/ipe" CAMERA_ARCH=qcs9100 \
 	KCFLAGS="-Wno-error=format-truncation" modules
 install -Dm644 y900/ipe/camera_qcs9100.ko "$lib/extra/camera_qcs9100.ko"
+
+# Fail the build if any out-of-tree module has a mismatched struct module size.
+ref_mod="$lib/kernel/drivers/media/platform/qcom/jpeg/qcom-jenc.ko"
+readelf_bin=$(command -v llvm-readelf || command -v readelf)
+ref_sz=$("$readelf_bin" -SW "$ref_mod" | awk '{for(i=1;i<=NF;i++) if($i==".gnu.linkonce.this_module" && !s) s=$(i+4)} END{print s}')
+[[ -n "$ref_sz" ]] || { echo "ERROR: cannot read this_module size from $ref_mod" >&2; exit 1; }
+echo "Verifying .gnu.linkonce.this_module == 0x$ref_sz across all extra/out-of-tree modules..."
+for ko in "$lib"/extra/*.ko "$lib/kernel/sound/soc/qcom/qdsp6/snd-q6apm.ko" "$lib/kernel/sound/soc/qcom/qdsp6/q6apm-dai.ko"; do
+	[[ -f "$ko" ]] || continue
+	sz=$("$readelf_bin" -SW "$ko" | awk '{for(i=1;i<=NF;i++) if($i==".gnu.linkonce.this_module" && !s) s=$(i+4)} END{print s}')
+	if [[ "$sz" != "$ref_sz" ]]; then
+		echo "ABI MISMATCH: $ko has this_module=0x${sz:-none} != kernel 0x$ref_sz" >&2
+		exit 1
+	fi
+done
 
 if command -v depmod >/dev/null; then
 	depmod -b "$stage" -ae -F System.map "$REL"
