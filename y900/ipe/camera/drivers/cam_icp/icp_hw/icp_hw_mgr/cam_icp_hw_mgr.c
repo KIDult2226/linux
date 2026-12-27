@@ -2860,9 +2860,9 @@ static int cam_icp_mgr_process_ofe_indirect_ack_msg(uint32_t *msg_ptr, uint32_t 
 
 /*
  * Hardened OFE DIRECT_ACK handler (HFI_MSG_OFE_ASYNC_COMMAND_DIRECT_ACK =
- * 0x0402000a only).  Expects `size` already clamped to the remaining bytes in
- * the HFI receive buffer.  Never takes ctx_mutex (sender sleeps holding it on
- * wait_complete).  Serializes against senders via hw_mgr_lock spinlock and
+ * 0x0402000a only).  Expects `size` already validated against remaining bytes
+ * in the HFI receive buffer.  Never takes ctx_mutex (sender sleeps holding it
+ * on wait_complete).  Serializes against senders via hw_mgr_lock spinlock and
  * matches monotonically increasing sequence token in user_data2 so a late
  * ACK from a timed-out command cannot complete or corrupt a later request.
  */
@@ -2876,6 +2876,7 @@ static int cam_icp_mgr_process_ofe_direct_ack_msg(
 	uint32_t err_type;
 	unsigned long flags;
 	bool matched = false;
+	bool presil_wake = false;
 
 	BUILD_BUG_ON(offsetof(struct hfi_msg_dev_async_ack, err_type) != 28);
 	BUILD_BUG_ON(offsetof(struct hfi_msg_dev_async_ack, msg_data) != 32);
@@ -2935,12 +2936,16 @@ static int cam_icp_mgr_process_ofe_direct_ack_msg(
 			if (hw_mgr->frame_in_process_ctx_id == (int)ctx_data->ctx_id) {
 				hw_mgr->frame_in_process_ctx_id = -1;
 				atomic_set(&hw_mgr->frame_in_process, 0);
+				presil_wake = true;
 			}
 		}
 		/* Signal last; never touch ctx_data fields after complete(). */
 		complete(&ctx_data->wait_complete);
 	}
 	spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+
+	if (presil_wake)
+		up_write(&frame_in_process_sem);
 
 	if (!matched) {
 		CAM_WARN(CAM_ICP,
@@ -3248,9 +3253,8 @@ static int cam_icp_process_msg_pkt_type(
 		CAM_DBG(CAM_ICP, "[%s] received OFE ASYNC COMMAND ACK",
 			hw_mgr->hw_mgr_name);
 		pkt_size = ((struct hfi_msg_dev_async_ack *)msg_ptr)->size;
-		if (pkt_size > msg_avail)
-			pkt_size = msg_avail;
-		if (pkt_size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+		if (pkt_size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE ||
+		    pkt_size > msg_avail || (pkt_size & 3)) {
 			CAM_ERR(CAM_ICP, "Invalid OFE ACK size=%u avail=%u",
 				pkt_size, msg_avail);
 			rc = -EINVAL;
@@ -3264,9 +3268,8 @@ static int cam_icp_process_msg_pkt_type(
 		CAM_DBG(CAM_ICP, "[%s] received OFE DIRECT ACK",
 			hw_mgr->hw_mgr_name);
 		pkt_size = ((struct hfi_msg_dev_async_ack *)msg_ptr)->size;
-		if (pkt_size > msg_avail)
-			pkt_size = msg_avail;
-		if (pkt_size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+		if (pkt_size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE ||
+		    pkt_size > msg_avail || (pkt_size & 3)) {
 			CAM_ERR(CAM_ICP,
 				"Invalid OFE DIRECT_ACK size=%u avail=%u",
 				pkt_size, msg_avail);
@@ -3342,9 +3345,9 @@ static int32_t cam_icp_mgr_process_msg(void *priv, void *data)
 	if (rc) {
 		CAM_DBG(CAM_ICP, "Unable to read msg q rc %d", rc);
 	} else {
+		if (read_len > ICP_MSG_BUF_SIZE_IN_WORDS)
+			read_len = ICP_MSG_BUF_SIZE_IN_WORDS;
 		read_len = read_len << BYTE_WORD_SHIFT;
-		if (read_len > ICP_MSG_BUF_SIZE_IN_WORDS * sizeof(uint32_t))
-			read_len = ICP_MSG_BUF_SIZE_IN_WORDS * sizeof(uint32_t);
 		msg_ptr = (uint32_t *)hw_mgr->msg_buf;
 		while (read_len > 0) {
 			msg_processed_len = 0;
