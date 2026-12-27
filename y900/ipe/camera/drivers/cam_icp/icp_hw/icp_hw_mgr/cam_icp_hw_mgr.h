@@ -405,6 +405,13 @@ struct cam_icp_hw_ctx_data {
 	struct cam_icp_ctx_perf_stats perf_stats;
 	struct cam_hw_inject_evt_param evt_inject_params;
 	bool abort_timed_out;
+	/* Serialize OFE DIRECT ABORT/DESTROY and guard late ACK completion. */
+	struct mutex abort_destroy_lock;
+	uint32_t abort_destroy_seq;
+	uint32_t abort_destroy_opcode;
+	uint32_t abort_destroy_fw_rc;
+	int abort_destroy_rc;
+	bool abort_destroy_pending;
 };
 
 /**

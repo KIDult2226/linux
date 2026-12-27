@@ -13,6 +13,8 @@
 #include <linux/platform_device.h>
 #include <linux/mutex.h>
 #include <linux/spinlock_types.h>
+#include <linux/stddef.h>
+#include <linux/bug.h>
 #include <linux/workqueue.h>
 #include <linux/timer.h>
 #include <linux/bitops.h>
@@ -2737,9 +2739,16 @@ static int cam_icp_mgr_process_ipebps_indirect_ack_msg(uint32_t *msg_ptr)
 	return rc;
 }
 
-static int cam_icp_mgr_process_ofe_indirect_ack_msg(uint32_t *msg_ptr)
+#define HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE 36U
+
+static int cam_icp_mgr_process_ofe_indirect_ack_msg(uint32_t *msg_ptr, uint32_t size)
 {
 	int rc = 0;
+
+	BUILD_BUG_ON(offsetof(struct hfi_msg_dev_async_ack, err_type) != 28);
+	BUILD_BUG_ON(offsetof(struct hfi_msg_dev_async_ack, msg_data) != 32);
+	BUILD_BUG_ON(HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE !=
+		(offsetof(struct hfi_msg_dev_async_ack, msg_data) + sizeof(uint32_t)));
 
 	switch (msg_ptr[ICP_PACKET_OPCODE]) {
 	case HFI_OFE_CMD_OPCODE_CONFIG_IO: {
@@ -2749,6 +2758,10 @@ static int cam_icp_mgr_process_ofe_indirect_ack_msg(uint32_t *msg_ptr)
 			(struct hfi_msg_ofe_config *)(ioconfig_ack->msg_data);
 		struct cam_icp_hw_ctx_data *ctx_data = NULL;
 
+		if (size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+			CAM_ERR(CAM_ICP, "Short OFE config IO ACK size=%u", size);
+			return -EINVAL;
+		}
 		if (ofe_config_ack->rc) {
 			CAM_ERR(CAM_ICP, "rc : %u, error type: %u error: [%s] opcode :%u",
 				ofe_config_ack->rc, ioconfig_ack->err_type,
@@ -2775,47 +2788,65 @@ static int cam_icp_mgr_process_ofe_indirect_ack_msg(uint32_t *msg_ptr)
 			return rc;
 		break;
 	case HFI_OFE_CMD_OPCODE_ABORT: {
-		struct hfi_msg_dev_async_ack *ioconfig_ack = NULL;
-		struct cam_icp_hw_ctx_data *ctx_data = NULL;
+		struct hfi_msg_dev_async_ack *ioconfig_ack =
+			(struct hfi_msg_dev_async_ack *)msg_ptr;
+		struct cam_icp_hw_ctx_data *ctx_data;
+		uint32_t fw_rc;
 		struct cam_icp_hw_mgr *hw_mgr;
 
-		ioconfig_ack = (struct hfi_msg_dev_async_ack *)msg_ptr;
+		if (size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+			CAM_ERR(CAM_ICP, "Short OFE abort ACK size=%u", size);
+			return -EINVAL;
+		}
+		fw_rc = ((struct hfi_msg_abort_destroy *)
+			ioconfig_ack->msg_data)->status;
 		ctx_data = U64_TO_PTR(ioconfig_ack->user_data1);
+		if (!ctx_data) {
+			CAM_ERR(CAM_ICP, "wrong ctx data from OFE abort response");
+			return -EINVAL;
+		}
+		if (ioconfig_ack->err_type || fw_rc)
+			CAM_ERR(CAM_ICP,
+				"OFE indirect abort ack err_type=%u fw_rc=%u",
+				ioconfig_ack->err_type, fw_rc);
 		if (cam_presil_mode_enabled()) {
 			hw_mgr = ctx_data->hw_mgr_priv;
-			if (atomic_read(&hw_mgr->frame_in_process)) {
+			if (hw_mgr && atomic_read(&hw_mgr->frame_in_process)) {
 				if (hw_mgr->frame_in_process_ctx_id == ctx_data->ctx_id) {
-					CAM_DBG(CAM_PRESIL, "presil: frame process abort ctx %d",
-						hw_mgr->frame_in_process_ctx_id);
-						hw_mgr->frame_in_process_ctx_id = -1;
+					hw_mgr->frame_in_process_ctx_id = -1;
 					atomic_set(&hw_mgr->frame_in_process, 0);
 					up_write(&frame_in_process_sem);
-				} else {
-					CAM_WARN(CAM_PRESIL, "presil: abort mismatch %d %d",
-						hw_mgr->frame_in_process_ctx_id,
-						ctx_data->ctx_id);
 				}
 			}
 		}
 		if (ctx_data->state != CAM_ICP_CTX_STATE_FREE)
 			complete(&ctx_data->wait_complete);
-
-		CAM_DBG(CAM_ICP, "received OFE Abort done msg ctx_state: %u",
-			ctx_data->state);
 		break;
 	}
 	case HFI_OFE_CMD_OPCODE_DESTROY: {
-		struct hfi_msg_dev_async_ack *ioconfig_ack = NULL;
-		struct cam_icp_hw_ctx_data *ctx_data = NULL;
+		struct hfi_msg_dev_async_ack *ioconfig_ack =
+			(struct hfi_msg_dev_async_ack *)msg_ptr;
+		struct cam_icp_hw_ctx_data *ctx_data;
+		uint32_t fw_rc;
 
-		ioconfig_ack = (struct hfi_msg_dev_async_ack *)msg_ptr;
+		if (size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+			CAM_ERR(CAM_ICP, "Short OFE destroy ACK size=%u", size);
+			return -EINVAL;
+		}
+		fw_rc = ((struct hfi_msg_abort_destroy *)
+			ioconfig_ack->msg_data)->status;
 		ctx_data = U64_TO_PTR(ioconfig_ack->user_data1);
+		if (!ctx_data) {
+			CAM_ERR(CAM_ICP, "wrong ctx data from OFE destroy response");
+			return -EINVAL;
+		}
+		if (ioconfig_ack->err_type || fw_rc)
+			CAM_ERR(CAM_ICP,
+				"OFE indirect destroy ack err_type=%u fw_rc=%u",
+				ioconfig_ack->err_type, fw_rc);
 		if ((ctx_data->state == CAM_ICP_CTX_STATE_RELEASE) ||
 			(ctx_data->state == CAM_ICP_CTX_STATE_IN_USE))
 			complete(&ctx_data->wait_complete);
-
-		CAM_DBG(CAM_ICP, "received OFE destroy done msg: %u",
-			ctx_data->state);
 		break;
 	}
 	default:
@@ -2825,6 +2856,108 @@ static int cam_icp_mgr_process_ofe_indirect_ack_msg(uint32_t *msg_ptr)
 	}
 
 	return rc;
+}
+
+/*
+ * Hardened OFE DIRECT_ACK handler (HFI_MSG_OFE_ASYNC_COMMAND_DIRECT_ACK =
+ * 0x0402000a only).  Expects `size` already clamped to the remaining bytes in
+ * the HFI receive buffer.  Never takes ctx_mutex (sender sleeps holding it on
+ * wait_complete).  Serializes against senders via hw_mgr_lock spinlock and
+ * matches monotonically increasing sequence token in user_data2 so a late
+ * ACK from a timed-out command cannot complete or corrupt a later request.
+ */
+static int cam_icp_mgr_process_ofe_direct_ack_msg(
+	struct cam_icp_hw_mgr *hw_mgr, uint32_t *msg_ptr, uint32_t size)
+{
+	struct hfi_msg_dev_async_ack *ack =
+		(struct hfi_msg_dev_async_ack *)msg_ptr;
+	struct cam_icp_hw_ctx_data *ctx_data;
+	uint32_t opcode, fw_rc, seq;
+	uint32_t err_type;
+	unsigned long flags;
+	bool matched = false;
+
+	BUILD_BUG_ON(offsetof(struct hfi_msg_dev_async_ack, err_type) != 28);
+	BUILD_BUG_ON(offsetof(struct hfi_msg_dev_async_ack, msg_data) != 32);
+	BUILD_BUG_ON(HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE != 36);
+
+	if (!hw_mgr || !msg_ptr || size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+		CAM_ERR(CAM_ICP, "Invalid OFE DIRECT_ACK ptr=%pK size=%u",
+			msg_ptr, size);
+		return -EINVAL;
+	}
+
+	opcode = msg_ptr[ICP_PACKET_OPCODE];
+	if (opcode != HFI_OFE_CMD_OPCODE_ABORT &&
+	    opcode != HFI_OFE_CMD_OPCODE_DESTROY) {
+		CAM_ERR(CAM_ICP, "Unexpected opcode %u in OFE DIRECT_ACK", opcode);
+		return -EINVAL;
+	}
+
+	/* err_type at offset 28, status (fw_rc) at offset 32 — both size-guarded. */
+	err_type = *(uint32_t *)((uintptr_t)msg_ptr +
+		offsetof(struct hfi_msg_dev_async_ack, err_type));
+	fw_rc = *(uint32_t *)((uintptr_t)msg_ptr +
+		offsetof(struct hfi_msg_dev_async_ack, msg_data));
+	seq = (uint32_t)(ack->user_data2 & 0xffffffffu);
+
+	{
+		uintptr_t addr = (uintptr_t)U64_TO_PTR(ack->user_data1);
+		uintptr_t lo = (uintptr_t)hw_mgr->ctx_data;
+		uintptr_t span = (uintptr_t)CAM_ICP_CTX_MAX * sizeof(struct cam_icp_hw_ctx_data);
+
+		if (!addr || addr < lo || addr >= lo + span ||
+		    (addr - lo) % sizeof(struct cam_icp_hw_ctx_data)) {
+			CAM_ERR(CAM_ICP,
+				"OFE DIRECT_ACK ctx_data %pK out of bounds", (void *)addr);
+			return -EINVAL;
+		}
+		ctx_data = (struct cam_icp_hw_ctx_data *)addr;
+	}
+
+	spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+	if (ctx_data->abort_destroy_pending &&
+	    ctx_data->abort_destroy_seq == seq &&
+	    ctx_data->abort_destroy_opcode == opcode &&
+	    ctx_data->state != CAM_ICP_CTX_STATE_FREE) {
+		matched = true;
+		ctx_data->abort_destroy_fw_rc = fw_rc;
+		if (err_type || fw_rc) {
+			ctx_data->abort_destroy_rc = -EIO;
+			/* Keep result stored before completion wake-up. */
+		} else {
+			ctx_data->abort_destroy_rc = 0;
+		}
+		ctx_data->abort_destroy_pending = false;
+
+		if (opcode == HFI_OFE_CMD_OPCODE_ABORT &&
+		    cam_presil_mode_enabled() && atomic_read(&hw_mgr->frame_in_process)) {
+			if (hw_mgr->frame_in_process_ctx_id == (int)ctx_data->ctx_id) {
+				hw_mgr->frame_in_process_ctx_id = -1;
+				atomic_set(&hw_mgr->frame_in_process, 0);
+			}
+		}
+		/* Signal last; never touch ctx_data fields after complete(). */
+		complete(&ctx_data->wait_complete);
+	}
+	spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+
+	if (!matched) {
+		CAM_WARN(CAM_ICP,
+			"Discarding stale/unmatched OFE DIRECT_ACK opcode=%u seq=%u",
+			opcode, seq);
+		return 0;
+	}
+	if (err_type || fw_rc)
+		CAM_ERR(CAM_ICP,
+			"%s: OFE DIRECT_ACK opcode=%u err_type=%u [%s] fw_rc=%u",
+			ctx_data->ctx_id_string, opcode, err_type,
+			cam_icp_error_handle_id_to_type(err_type), fw_rc);
+	else
+		CAM_DBG(CAM_ICP, "%s: OFE DIRECT_ACK opcode=%u ok",
+			ctx_data->ctx_id_string, opcode);
+
+	return 0;
 }
 
 static int cam_icp_mgr_process_direct_ack_msg(uint32_t *msg_ptr)
@@ -3063,10 +3196,16 @@ static void cam_icp_mgr_process_dbg_buf(struct cam_icp_hw_mgr *hw_mgr)
 static int cam_icp_process_msg_pkt_type(
 	struct cam_icp_hw_mgr *hw_mgr,
 	uint32_t *msg_ptr,
+	uint32_t msg_avail,
 	uint32_t *msg_processed_len)
 {
 	int rc = 0;
-	int size_processed = 0;
+	uint32_t size_processed = 0;
+	uint32_t pkt_size;
+
+	*msg_processed_len = 0;
+	if (msg_avail < 8)
+		return -EINVAL;
 
 	switch (msg_ptr[ICP_PACKET_TYPE]) {
 	case HFI_MSG_SYS_INIT_DONE:
@@ -3108,9 +3247,45 @@ static int cam_icp_process_msg_pkt_type(
 	case HFI_MSG_OFE_ASYNC_COMMAND_ACK:
 		CAM_DBG(CAM_ICP, "[%s] received OFE ASYNC COMMAND ACK",
 			hw_mgr->hw_mgr_name);
-		rc = cam_icp_mgr_process_ofe_indirect_ack_msg(msg_ptr);
-		size_processed = (
-			(struct hfi_msg_dev_async_ack *)msg_ptr)->size;
+		pkt_size = ((struct hfi_msg_dev_async_ack *)msg_ptr)->size;
+		if (pkt_size > msg_avail)
+			pkt_size = msg_avail;
+		if (pkt_size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+			CAM_ERR(CAM_ICP, "Invalid OFE ACK size=%u avail=%u",
+				pkt_size, msg_avail);
+			rc = -EINVAL;
+			break;
+		}
+		rc = cam_icp_mgr_process_ofe_indirect_ack_msg(msg_ptr, pkt_size);
+		size_processed = pkt_size;
+		break;
+
+	case HFI_MSG_OFE_ASYNC_COMMAND_DIRECT_ACK:
+		CAM_DBG(CAM_ICP, "[%s] received OFE DIRECT ACK",
+			hw_mgr->hw_mgr_name);
+		pkt_size = ((struct hfi_msg_dev_async_ack *)msg_ptr)->size;
+		if (pkt_size > msg_avail)
+			pkt_size = msg_avail;
+		if (pkt_size < HFI_OFE_ABORT_DESTROY_ACK_MIN_SIZE) {
+			CAM_ERR(CAM_ICP,
+				"Invalid OFE DIRECT_ACK size=%u avail=%u",
+				pkt_size, msg_avail);
+			rc = -EINVAL;
+			break;
+		}
+		rc = cam_icp_mgr_process_ofe_direct_ack_msg(hw_mgr, msg_ptr, pkt_size);
+		size_processed = pkt_size;
+		break;
+
+	case HFI_CMD_OFE_ASYNC_COMMAND_DIRECT:
+		/* Non-ACK DIRECT command (0x0401000a): reject explicitly, never treat as indirect ACK. */
+		CAM_WARN(CAM_ICP,
+			"[%s] unexpected non-ACK HFI_CMD_OFE_ASYNC_COMMAND_DIRECT on message queue",
+			hw_mgr->hw_mgr_name);
+		pkt_size = msg_ptr[ICP_PACKET_SIZE];
+		if (pkt_size >= 8 && pkt_size <= msg_avail && !(pkt_size & 3))
+			size_processed = pkt_size;
+		rc = -EINVAL;
 		break;
 
 	case HFI_MSG_IPEBPS_ASYNC_COMMAND_DIRECT_ACK:
@@ -3168,25 +3343,27 @@ static int32_t cam_icp_mgr_process_msg(void *priv, void *data)
 		CAM_DBG(CAM_ICP, "Unable to read msg q rc %d", rc);
 	} else {
 		read_len = read_len << BYTE_WORD_SHIFT;
+		if (read_len > ICP_MSG_BUF_SIZE_IN_WORDS * sizeof(uint32_t))
+			read_len = ICP_MSG_BUF_SIZE_IN_WORDS * sizeof(uint32_t);
 		msg_ptr = (uint32_t *)hw_mgr->msg_buf;
-		while (true) {
-			cam_icp_process_msg_pkt_type(hw_mgr, msg_ptr,
+		while (read_len > 0) {
+			msg_processed_len = 0;
+			cam_icp_process_msg_pkt_type(hw_mgr, msg_ptr, read_len,
 				&msg_processed_len);
 
-			if (!msg_processed_len) {
-				CAM_ERR(CAM_ICP, "Failed to read");
+			if (!msg_processed_len || msg_processed_len > read_len ||
+			    (msg_processed_len & 3)) {
+				CAM_ERR(CAM_ICP,
+					"Invalid HFI msg size processed=%u remaining=%u",
+					msg_processed_len, read_len);
 				rc = -EINVAL;
 				break;
 			}
 
 			read_len -= msg_processed_len;
-			if (read_len > 0) {
+			if (read_len > 0)
 				msg_ptr += (msg_processed_len >>
 				BYTE_WORD_SHIFT);
-				msg_processed_len = 0;
-			} else {
-				break;
-			}
 		}
 	}
 
@@ -4396,7 +4573,9 @@ static int cam_icp_mgr_populate_abort_cmd(struct cam_icp_hw_ctx_data *ctx_data,
 		opcode = HFI_IPEBPS_CMD_OPCODE_IPE_ABORT;
 		break;
 	case CAM_ICP_DEV_OFE:
-		pkt_type = HFI_CMD_OFE_ASYNC_COMMAND;
+		pkt_type = HFI_CMD_OFE_ASYNC_COMMAND_DIRECT;
+		packet_size = packet_size + sizeof(struct hfi_cmd_abort) -
+			sizeof(((struct hfi_cmd_dev_async *)0)->payload.direct);
 		opcode = HFI_OFE_CMD_OPCODE_ABORT;
 		break;
 	default:
@@ -4465,20 +4644,47 @@ static int cam_icp_mgr_abort_handle(struct cam_icp_hw_ctx_data *ctx_data)
 {
 	int rc = 0;
 	unsigned long rem_jiffies = 0;
+	unsigned long flags;
 	int timeout = 2000;
+	uint32_t seq = 0;
+	bool is_ofe, pending_set = false;
 	struct hfi_cmd_dev_async *abort_cmd;
 	struct cam_icp_hw_mgr *hw_mgr = ctx_data->hw_mgr_priv;
 
+	is_ofe = (ctx_data->device_info->hw_dev_type == CAM_ICP_DEV_OFE);
+	if (is_ofe)
+		mutex_lock(&ctx_data->abort_destroy_lock);
+
 	rc = cam_icp_mgr_populate_abort_cmd(ctx_data, &abort_cmd);
 	if (rc)
-		return rc;
+		goto out_unlock;
 
 	reinit_completion(&ctx_data->wait_complete);
+	if (is_ofe) {
+		spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+		seq = ctx_data->abort_destroy_seq + 1;
+		if (!seq)
+			seq = 1;
+		ctx_data->abort_destroy_seq = seq;
+		ctx_data->abort_destroy_rc = 0;
+		ctx_data->abort_destroy_fw_rc = 0;
+		ctx_data->abort_destroy_opcode = HFI_OFE_CMD_OPCODE_ABORT;
+		ctx_data->abort_destroy_pending = true;
+		pending_set = true;
+		spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+		abort_cmd->user_data2 = (uint64_t)seq;
+	}
 
 	rc = hfi_write_cmd(hw_mgr->hfi_handle, abort_cmd);
 	if (rc) {
+		if (pending_set) {
+			spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+			if (ctx_data->abort_destroy_seq == seq)
+				ctx_data->abort_destroy_pending = false;
+			spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+		}
 		kfree(abort_cmd);
-		return rc;
+		goto out_unlock;
 	}
 	CAM_DBG(CAM_ICP, "%s: fw_handle = 0x%x ctx_data = %pK",
 		ctx_data->ctx_id_string, ctx_data->fw_handle, ctx_data);
@@ -4488,12 +4694,25 @@ static int cam_icp_mgr_abort_handle(struct cam_icp_hw_ctx_data *ctx_data)
 			"%s: FW response timeout for Abort handle command",
 			ctx_data->ctx_id_string);
 	if (!rem_jiffies) {
+		if (is_ofe) {
+			spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+			if (ctx_data->abort_destroy_seq == seq)
+				ctx_data->abort_destroy_pending = false;
+			spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+		}
 		rc = -ETIMEDOUT;
 		cam_icp_dump_debug_info(ctx_data->hw_mgr_priv, false);
 		ctx_data->abort_timed_out = true;
+	} else if (is_ofe) {
+		/* Return firmware/propagated ABORT error instead of discarding it. */
+		rc = READ_ONCE(ctx_data->abort_destroy_rc);
 	}
 
 	kfree(abort_cmd);
+
+out_unlock:
+	if (is_ofe)
+		mutex_unlock(&ctx_data->abort_destroy_lock);
 	return rc;
 }
 
@@ -4502,10 +4721,14 @@ static int cam_icp_mgr_destroy_handle(
 {
 	int rc = 0, opcode, pkt_type;
 	int timeout = 1000;
-	unsigned long rem_jiffies;
+	unsigned long rem_jiffies, flags;
+	uint32_t seq = 0;
+	bool is_ofe, pending_set = false;
 	size_t packet_size;
 	struct hfi_cmd_dev_async *destroy_cmd;
 	struct cam_icp_hw_mgr *hw_mgr = ctx_data->hw_mgr_priv;
+
+	is_ofe = (ctx_data->device_info->hw_dev_type == CAM_ICP_DEV_OFE);
 
 	packet_size = sizeof(struct hfi_cmd_dev_async);
 
@@ -4523,7 +4746,9 @@ static int cam_icp_mgr_destroy_handle(
 		opcode = HFI_IPEBPS_CMD_OPCODE_IPE_DESTROY;
 		break;
 	case CAM_ICP_DEV_OFE:
-		pkt_type = HFI_CMD_OFE_ASYNC_COMMAND;
+		pkt_type = HFI_CMD_OFE_ASYNC_COMMAND_DIRECT;
+		packet_size = packet_size + sizeof(struct hfi_cmd_destroy) -
+			sizeof(((struct hfi_cmd_dev_async *)0)->payload.direct);
 		opcode = HFI_OFE_CMD_OPCODE_DESTROY;
 		break;
 	default:
@@ -4546,11 +4771,36 @@ static int cam_icp_mgr_destroy_handle(
 	destroy_cmd->user_data1 = PTR_TO_U64(ctx_data);
 	destroy_cmd->user_data2 = (uint64_t)0x0;
 
+	if (is_ofe)
+		mutex_lock(&ctx_data->abort_destroy_lock);
 	reinit_completion(&ctx_data->wait_complete);
+
+	if (is_ofe) {
+		spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+		seq = ctx_data->abort_destroy_seq + 1;
+		if (!seq)
+			seq = 1;
+		ctx_data->abort_destroy_seq = seq;
+		ctx_data->abort_destroy_rc = 0;
+		ctx_data->abort_destroy_fw_rc = 0;
+		ctx_data->abort_destroy_opcode = HFI_OFE_CMD_OPCODE_DESTROY;
+		ctx_data->abort_destroy_pending = true;
+		pending_set = true;
+		spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+		destroy_cmd->user_data2 = (uint64_t)seq;
+	}
 
 	rc = hfi_write_cmd(hw_mgr->hfi_handle, destroy_cmd);
 	if (rc) {
+		if (pending_set) {
+			spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+			if (ctx_data->abort_destroy_seq == seq)
+				ctx_data->abort_destroy_pending = false;
+			spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+		}
 		kfree(destroy_cmd);
+		if (is_ofe)
+			mutex_unlock(&ctx_data->abort_destroy_lock);
 		return rc;
 	}
 	CAM_DBG(CAM_ICP, "%s: fw_handle = 0x%x ctx_data = %pK",
@@ -4561,10 +4811,20 @@ static int cam_icp_mgr_destroy_handle(
 			"%s: FW response timeout for Destroy handle command",
 			ctx_data->ctx_id_string);
 	if (!rem_jiffies) {
+		if (is_ofe) {
+			spin_lock_irqsave(&hw_mgr->hw_mgr_lock, flags);
+			if (ctx_data->abort_destroy_seq == seq)
+				ctx_data->abort_destroy_pending = false;
+			spin_unlock_irqrestore(&hw_mgr->hw_mgr_lock, flags);
+		}
 		rc = -ETIMEDOUT;
 		cam_icp_dump_debug_info(hw_mgr, ctx_data->abort_timed_out);
+	} else if (is_ofe) {
+		rc = READ_ONCE(ctx_data->abort_destroy_rc);
 	}
 	kfree(destroy_cmd);
+	if (is_ofe)
+		mutex_unlock(&ctx_data->abort_destroy_lock);
 	return rc;
 }
 
@@ -4607,8 +4867,14 @@ static int cam_icp_mgr_release_ctx(struct cam_icp_hw_mgr *hw_mgr, int ctx_id)
 		atomic_read(&hw_mgr->recovery));
 
 	if (!atomic_read(&hw_mgr->recovery)) {
-		cam_icp_mgr_abort_handle(&hw_mgr->ctx_data[ctx_id]);
-		cam_icp_mgr_destroy_handle(&hw_mgr->ctx_data[ctx_id]);
+		int abort_rc = cam_icp_mgr_abort_handle(&hw_mgr->ctx_data[ctx_id]);
+		int destroy_rc = cam_icp_mgr_destroy_handle(&hw_mgr->ctx_data[ctx_id]);
+
+		if (abort_rc || destroy_rc)
+			CAM_ERR(CAM_ICP,
+				"%s: OFE/ICP release abort_rc=%d destroy_rc=%d",
+				hw_mgr->ctx_data[ctx_id].ctx_id_string,
+				abort_rc, destroy_rc);
 	}
 
 	cam_icp_mgr_cleanup_ctx(&hw_mgr->ctx_data[ctx_id]);
@@ -8515,6 +8781,7 @@ int cam_icp_hw_mgr_init(struct device_node *of_node, uint64_t *hw_mgr_hdl,
 
 	for (i = 0; i < CAM_ICP_CTX_MAX; i++) {
 		mutex_init(&hw_mgr->ctx_data[i].ctx_mutex);
+		mutex_init(&hw_mgr->ctx_data[i].abort_destroy_lock);
 		if (cam_presil_mode_enabled()) {
 			size = CAM_FRAME_CMD_MAX * sizeof(struct cam_hangdump_mem_regions);
 			hw_mgr->ctx_data[i].hfi_frame_process.hangdump_mem_regions =
