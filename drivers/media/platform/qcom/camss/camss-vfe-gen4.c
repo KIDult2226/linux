@@ -7,6 +7,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include <linux/interrupt.h>
+#include <linux/vmalloc.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/dma-mapping.h>
@@ -141,7 +142,7 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 				pix->plane_fmt[0].bytesperline);
 		if (vfe->fd_iq.ae_bg_cpu) {
 			writel(0, vfe->base + VFE_BUS_WM_CFG(VFE980_FD_AE_BG));
-			writel(VFE980_FD_AE_BG_BUF_SIZE >> 8,
+			writel(READ_ONCE(vfe->fd_iq.ae_bg_frame_bytes) >> 8,
 			       vfe->base + VFE_BUS_WM_FRAME_INCR(VFE980_FD_AE_BG));
 			writel(0, vfe->base + VFE_BUS_WM_IMAGE_CFG_0(VFE980_FD_AE_BG));
 			writel(0, vfe->base + VFE_BUS_WM_IMAGE_CFG_1(VFE980_FD_AE_BG));
@@ -249,9 +250,12 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 		writel(chroma >> 8, vfe->base + VFE_BUS_WM_IMAGE_ADDR(VFE980_FD_C));
 		writel(WM_CFG_EN, vfe->base + VFE_BUS_WM_CFG(VFE980_FD_Y));
 		writel(WM_CFG_EN, vfe->base + VFE_BUS_WM_CFG(VFE980_FD_C));
-		if (vfe->fd_iq.ae_bg_cpu)
+		if (vfe->fd_iq.ae_bg_cpu) {
+			writel(READ_ONCE(vfe->fd_iq.ae_bg_frame_bytes) >> 8,
+			       vfe->base + VFE_BUS_WM_FRAME_INCR(VFE980_FD_AE_BG));
 			writel(vfe->fd_iq.ae_bg_dma >> 8,
 			       vfe->base + VFE_BUS_WM_IMAGE_ADDR(VFE980_FD_AE_BG));
+		}
 		if (vfe->fd_iq.caf_cpu)
 			writel(vfe->fd_iq.caf_dma >> 8,
 			       vfe->base + VFE_BUS_WM_IMAGE_ADDR(VFE980_FD_CAF));
@@ -437,6 +441,14 @@ static int vfe_gen4_enable(struct vfe_line *line)
 		}
 	}
 
+	if (!vfe->fd_iq.ae_bg64_snapshot) {
+		vfe->fd_iq.ae_bg64_snapshot = vzalloc(VFE980_FD_AE_BG64_BUF_SIZE);
+		if (!vfe->fd_iq.ae_bg64_snapshot) {
+			vfe_fd_disable_clocks(vfe);
+			return -ENOMEM;
+		}
+	}
+
 	/*
 	 * Keep the AE/CAF coherent buffers allocated across enable/disable.
 	 * The VFE write masters can still have posted writes in flight while
@@ -447,7 +459,7 @@ static int vfe_gen4_enable(struct vfe_line *line)
 	 */
 	if (!vfe->fd_iq.ae_bg_cpu) {
 		vfe->fd_iq.ae_bg_cpu = dma_alloc_coherent(vfe->camss->dev,
-							  VFE980_FD_AE_BG_BUF_SIZE,
+							  VFE980_FD_AE_BG_DMA_ALLOC_SIZE,
 							  &vfe->fd_iq.ae_bg_dma,
 							  GFP_KERNEL);
 		if (!vfe->fd_iq.ae_bg_cpu) {
@@ -464,7 +476,7 @@ static int vfe_gen4_enable(struct vfe_line *line)
 		if (!vfe->fd_iq.caf_snapshot) {
 			if (ae_new) {
 				dma_free_coherent(vfe->camss->dev,
-						  VFE980_FD_AE_BG_BUF_SIZE,
+						  VFE980_FD_AE_BG_DMA_ALLOC_SIZE,
 						  vfe->fd_iq.ae_bg_cpu,
 						  vfe->fd_iq.ae_bg_dma);
 				vfe->fd_iq.ae_bg_cpu = NULL;
@@ -483,7 +495,7 @@ static int vfe_gen4_enable(struct vfe_line *line)
 		if (!vfe->fd_iq.caf_cpu) {
 			if (ae_new) {
 				dma_free_coherent(vfe->camss->dev,
-						  VFE980_FD_AE_BG_BUF_SIZE,
+						  VFE980_FD_AE_BG_DMA_ALLOC_SIZE,
 						  vfe->fd_iq.ae_bg_cpu,
 						  vfe->fd_iq.ae_bg_dma);
 				vfe->fd_iq.ae_bg_cpu = NULL;
@@ -508,7 +520,7 @@ static int vfe_gen4_enable(struct vfe_line *line)
 		}
 		if (ae_new) {
 			dma_free_coherent(vfe->camss->dev,
-					  VFE980_FD_AE_BG_BUF_SIZE,
+					  VFE980_FD_AE_BG_DMA_ALLOC_SIZE,
 					  vfe->fd_iq.ae_bg_cpu,
 					  vfe->fd_iq.ae_bg_dma);
 			vfe->fd_iq.ae_bg_cpu = NULL;

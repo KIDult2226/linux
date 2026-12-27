@@ -11,6 +11,7 @@
 #define QC_MSM_CAMSS_VFE_H
 
 #include <linux/clk.h>
+#include <linux/mutex.h>
 #include <linux/spinlock_types.h>
 #include <media/media-entity.h>
 #include <media/v4l2-device.h>
@@ -122,6 +123,16 @@ struct vfe_device;
 #define VFE980_FD_AE_BG_CELL_WORDS 20
 #define VFE980_FD_AE_BG_WORDS (VFE980_FD_AE_BG_CELLS * VFE980_FD_AE_BG_CELL_WORDS)
 #define VFE980_FD_AE_BG_BUF_SIZE (VFE980_FD_AE_BG_WORDS * sizeof(u32))
+#define VFE980_FD_AE_BG64_GRID_W 64
+#define VFE980_FD_AE_BG64_GRID_H 48
+#define VFE980_FD_AE_BG64_CELLS (VFE980_FD_AE_BG64_GRID_W * VFE980_FD_AE_BG64_GRID_H)
+#define VFE980_FD_AE_BG64_WORDS (VFE980_FD_AE_BG64_CELLS * VFE980_FD_AE_BG_CELL_WORDS)
+#define VFE980_FD_AE_BG64_BUF_SIZE (VFE980_FD_AE_BG64_WORDS * sizeof(u32))
+/* Backing DMA allocation covers both 16x16 and 64x48 modes. */
+#define VFE980_FD_AE_BG_DMA_ALLOC_SIZE VFE980_FD_AE_BG64_BUF_SIZE
+/* 4 rows of 64 cells = 256 cells per page -> 12 pages; dims {256, 20}. */
+#define VFE980_FD_AE_BG64_PAGE_CELLS 256
+#define VFE980_FD_AE_BG64_PAGES (VFE980_FD_AE_BG64_CELLS / VFE980_FD_AE_BG64_PAGE_CELLS)
 #define VFE980_FD_CAF_GRID_W 4
 #define VFE980_FD_CAF_GRID_H 3
 #define VFE980_FD_CAF_CELLS (VFE980_FD_CAF_GRID_W * VFE980_FD_CAF_GRID_H)
@@ -140,6 +151,7 @@ struct vfe_device;
 #define VFE980_FD_DIRTY_WB141		BIT(7)
 #define VFE980_FD_DIRTY_BLS_GAIN	BIT(8)
 #define VFE980_FD_DIRTY_PDPC		BIT(9)
+#define VFE980_FD_DIRTY_AE_BG_GRID	BIT(10)
 #define VFE980_FD_ABF_LUT_WORDS		64
 #define VFE980_FD_ABF_D870_WORDS	12
 #define VFE980_FD_ABF_D900_WORDS	10
@@ -157,7 +169,8 @@ struct vfe_device;
 					 VFE980_FD_DIRTY_ABF | \
 					 VFE980_FD_DIRTY_WB141 | \
 					 VFE980_FD_DIRTY_BLS_GAIN | \
-					 VFE980_FD_DIRTY_PDPC)
+					 VFE980_FD_DIRTY_PDPC | \
+					 VFE980_FD_DIRTY_AE_BG_GRID)
 
 struct vfe980_fd_iq {
 	spinlock_t lock;
@@ -179,6 +192,14 @@ struct vfe980_fd_iq {
 	u32 glut[3][VFE980_FD_GLUT_ENTRIES];
 	u32 cst120[VFE980_FD_CST120_WORDS];
 	u16 lsc_mesh[VFE980_FD_LSC_CHANNELS][VFE980_FD_LSC_MESH_NODES];
+	u32 ae_bg_grid;
+	u32 ae_bg_frame_bytes;
+	u32 ae_bg_in_w, ae_bg_in_h;
+	u32 ae_bg64_page;
+	struct mutex ae_bg64_lock;
+	bool ae_bg64_frozen;
+	u32 *ae_bg64_snapshot;
+	u32 caf_seq;
 	u32 *ae_bg_cpu;
 	dma_addr_t ae_bg_dma;
 	u32 *ae_bg_snapshot;

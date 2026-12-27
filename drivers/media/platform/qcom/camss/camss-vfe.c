@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/dma-mapping.h>
+#include <linux/vmalloc.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/mutex.h>
@@ -2265,7 +2266,7 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 
 	/* FD AE/CAF coherent buffers are kept across stop/start. */
 	if (vfe->fd_iq.ae_bg_cpu) {
-		dma_free_coherent(vfe->camss->dev, VFE980_FD_AE_BG_BUF_SIZE,
+		dma_free_coherent(vfe->camss->dev, VFE980_FD_AE_BG_DMA_ALLOC_SIZE,
 				  vfe->fd_iq.ae_bg_cpu,
 				  vfe->fd_iq.ae_bg_dma);
 		vfe->fd_iq.ae_bg_cpu = NULL;
@@ -2277,6 +2278,10 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 				  vfe->fd_iq.caf_dma);
 		vfe->fd_iq.caf_cpu = NULL;
 		vfe->fd_iq.caf_dma = 0;
+	}
+	if (vfe->fd_iq.ae_bg64_snapshot) {
+		vfree(vfe->fd_iq.ae_bg64_snapshot);
+		vfe->fd_iq.ae_bg64_snapshot = NULL;
 	}
 }
 
