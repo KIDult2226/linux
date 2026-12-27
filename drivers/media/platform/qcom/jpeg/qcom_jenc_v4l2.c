@@ -702,8 +702,18 @@ static void bop_jpeg_vb2_stop_streaming(struct vb2_queue *q)
 	 * dev_mutex to avoid a deadlock: the threaded IRQ handler acquires
 	 * dev_mutex before signalling the completion.
 	 */
-	if (do_release)
+	if (do_release) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&jenc->hw_lock, flags);
+		if (jenc->actx == ectx)
+			jenc->actx = NULL;
+		spin_unlock_irqrestore(&jenc->hw_lock, flags);
+
+		cancel_work_sync(&ectx->stop_work);
+		cancel_work_sync(&ectx->finish_work);
 		hw->hw_release(ectx, q);
+	}
 }
 
 static const struct vb2_ops qcom_jpeg_v4l2_vb2_ops = {

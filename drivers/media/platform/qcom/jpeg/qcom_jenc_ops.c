@@ -545,45 +545,19 @@ static void jpeg_sync_sg(struct device *dev,
 	}
 }
 
-static int jpeg_init(struct qcom_jenc_dev *jenc)
+#define JPEG_V420_RST_ALL_MSK \
+	(JPEG_V420_RST_CMD_FE_RESET_MSK			| \
+	 JPEG_V420_RST_CMD_WE_RESET_MSK			| \
+	 JPEG_V420_RST_CMD_ENCODER_RESET_MSK		| \
+	 JPEG_V420_RST_CMD_BLOCK_FORMATTER_RST_MSK	| \
+	 JPEG_V420_RST_CMD_SCALE_RESET_MSK		| \
+	 JPEG_V420_RST_CMD_REGISTER_RESET_MSK		| \
+	 JPEG_V420_RST_CMD_MISR_RESET_MSK		| \
+	 JPEG_V420_RST_CMD_CORE_RESET_MSK		| \
+	 JPEG_V420_RST_CMD_JPEG_V420_DOMAIN_RESET_MSK)
+
+static void jpeg_clear_hw_queues(struct qcom_jenc_dev *jenc)
 {
-	unsigned long rtime;
-	u32 hw_ver;
-
-	if (WARN_ON_ONCE(!jenc || !jenc->dev || !jenc->jpeg_base))
-		return -EINVAL;
-
-	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_SET_U32);
-
-	reinit_completion(&jenc->reset_complete);
-	jpeg_rw_bits(jenc, JPEG_V420_REG_INT_MASK,
-		     JPEG_V420_IRQ_STATUS_RESET_ACK_MSK, JPEG_SET_U32);
-
-	jpeg_wo_bits(jenc, JPEG_V420_REG_RESET_CMD,
-		     JPEG_V420_RST_CMD_FE_RESET_MSK			|
-		     JPEG_V420_RST_CMD_WE_RESET_MSK			|
-		     JPEG_V420_RST_CMD_ENCODER_RESET_MSK		|
-		     JPEG_V420_RST_CMD_BLOCK_FORMATTER_RST_MSK	|
-		     JPEG_V420_RST_CMD_SCALE_RESET_MSK			|
-		     JPEG_V420_RST_CMD_REGISTER_RESET_MSK		|
-		     JPEG_V420_RST_CMD_MISR_RESET_MSK			|
-		     JPEG_V420_RST_CMD_CORE_RESET_MSK			|
-		     JPEG_V420_RST_CMD_JPEG_V420_DOMAIN_RESET_MSK,
-		     JPEG_SET_U32);
-
-	rtime = wait_for_completion_timeout(&jenc->reset_complete,
-					    msecs_to_jiffies(JPEG_RESET_TIMEOUT_MS));
-	if (!rtime) {
-		dev_err(jenc->dev, "encoder HW reset timeout\n");
-		return -ETIME;
-	}
-
-	hw_ver = jpeg_io_read(jenc, JPEG_V420_REG_HW_VERSION);
-	dev_dbg(jenc->dev, "JPEG HW encoder version %d.%d.%d\n",
-		jpeg_bits_get(JPEG_V420_HW_VER_MAJOR_MSK, hw_ver),
-		jpeg_bits_get(JPEG_V420_HW_VER_MINOR_MSK, hw_ver),
-		jpeg_bits_get(JPEG_V420_HW_VER_STEP_MSK, hw_ver));
-
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_CLR_RD_PLN0_QUEUE_MSK |
 		     JPEG_V420_CMD_CLR_RD_PLN1_QUEUE_MSK |
 		     JPEG_V420_CMD_CLR_RD_PLN2_QUEUE_MSK, JPEG_SET_U32);
@@ -597,8 +571,85 @@ static int jpeg_init(struct qcom_jenc_dev *jenc)
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_CLR_WR_PLN0_QUEUE_MSK |
 		     JPEG_V420_CMD_CLR_WR_PLN1_QUEUE_MSK |
 		     JPEG_V420_CMD_CLR_WR_PLN2_QUEUE_MSK, JPEG_CLR_U32);
+}
 
-	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_SET_U32);
+static void jpeg_dump_state(struct qcom_jenc_dev *jenc, const char *reason)
+{
+	u32 int_status = jpeg_io_read(jenc, JPEG_V420_REG_INT_STATUS);
+	u32 int_mask = jpeg_io_read(jenc, JPEG_V420_REG_INT_MASK);
+	u32 hw_cmd = jpeg_io_read(jenc, JPEG_V420_REG_HW_CMD);
+	u32 core_cfg = jpeg_io_read(jenc, JPEG_V420_REG_CORE_CFG);
+	u32 core_state = jpeg_io_read(jenc, JPEG_V420_REG_ENC_CORE_STATE);
+	u32 fe_cfg = jpeg_io_read(jenc, JPEG_V420_REG_FE_CFG);
+	u32 we_cfg = jpeg_io_read(jenc, JPEG_V420_REG_WE_CFG);
+	u32 enc_cfg = jpeg_io_read(jenc, JPEG_V420_REG_ENC_CFG);
+	u32 out_size = jpeg_io_read(jenc, JPEG_V420_REG_ENC_OUT_SIZE);
+
+	dev_err(jenc->dev,
+		"%s: INT_STATUS=0x%08x(done=%u stop_ack=%u rst_ack=%u err=0x%x) "
+		"INT_MASK=0x%08x HW_CMD=0x%08x CORE_CFG=0x%08x "
+		"CORE_STATE=0x%08x FE_CFG=0x%08x WE_CFG=0x%08x "
+		"ENC_CFG=0x%08x OUT_SIZE=0x%08x\n",
+		reason, int_status,
+		jpeg_bits_get(JPEG_V420_IRQ_STATUS_SESSION_DONE_MSK, int_status),
+		jpeg_bits_get(JPEG_V420_IRQ_STATUS_STOP_ACK_MSK, int_status),
+		jpeg_bits_get(JPEG_V420_IRQ_STATUS_RESET_ACK_MSK, int_status),
+		jpeg_bits_get(JPEG_V420_IRQ_STATUS_SESION_ERROR_MSK, int_status),
+		int_mask, hw_cmd, core_cfg, core_state,
+		fe_cfg, we_cfg, enc_cfg, out_size);
+}
+
+static int jpeg_reset_hw_wait(struct qcom_jenc_dev *jenc, const char *reason)
+{
+	unsigned long flags;
+	unsigned long rtime;
+
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_MASK, 0);
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, JPEG_SET_U32);
+
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	jenc->pending_irq_status = 0;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
+
+	reinit_completion(&jenc->reset_complete);
+	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_MASK,
+		     JPEG_V420_IRQ_STATUS_RESET_ACK_MSK, JPEG_SET_U32);
+	jpeg_wo_bits(jenc, JPEG_V420_REG_RESET_CMD, JPEG_V420_RST_ALL_MSK,
+		     JPEG_SET_U32);
+
+	rtime = wait_for_completion_timeout(&jenc->reset_complete,
+					    msecs_to_jiffies(JPEG_RESET_TIMEOUT_MS));
+	if (!rtime) {
+		jpeg_dump_state(jenc, reason);
+		jpeg_io_write(jenc, JPEG_V420_REG_INT_MASK, 0);
+		jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, JPEG_SET_U32);
+		return -ETIME;
+	}
+
+	return 0;
+}
+
+static int jpeg_init(struct qcom_jenc_dev *jenc)
+{
+	u32 hw_ver;
+	int rc;
+
+	if (WARN_ON_ONCE(!jenc || !jenc->dev || !jenc->jpeg_base))
+		return -EINVAL;
+
+	rc = jpeg_reset_hw_wait(jenc, "encoder HW reset timeout");
+	if (rc)
+		return rc;
+
+	hw_ver = jpeg_io_read(jenc, JPEG_V420_REG_HW_VERSION);
+	dev_dbg(jenc->dev, "JPEG HW encoder version %d.%d.%d\n",
+		jpeg_bits_get(JPEG_V420_HW_VER_MAJOR_MSK, hw_ver),
+		jpeg_bits_get(JPEG_V420_HW_VER_MINOR_MSK, hw_ver),
+		jpeg_bits_get(JPEG_V420_HW_VER_STEP_MSK, hw_ver));
+
+	jpeg_clear_hw_queues(jenc);
+
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, JPEG_SET_U32);
 	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_MASK, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_SET_U32);
 
 	return 0;
@@ -614,44 +665,49 @@ static int jpeg_exec(struct qcom_jenc_dev *jenc)
 static void jpeg_stop(struct qcom_jenc_dev *jenc)
 {
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_HW_START_MSK, 0);
-
-	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_CLR_RD_PLN0_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_RD_PLN1_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_RD_PLN2_QUEUE_MSK, JPEG_SET_U32);
-	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_CLR_RD_PLN0_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_RD_PLN1_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_RD_PLN2_QUEUE_MSK, JPEG_CLR_U32);
-
-	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_CLR_WR_PLN0_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_WR_PLN1_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_WR_PLN2_QUEUE_MSK, JPEG_SET_U32);
-	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_CLR_WR_PLN0_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_WR_PLN1_QUEUE_MSK |
-		     JPEG_V420_CMD_CLR_WR_PLN2_QUEUE_MSK, JPEG_CLR_U32);
+	jpeg_clear_hw_queues(jenc);
 }
 
 static int jpeg_deinit(struct qcom_jenc_dev *jenc)
 {
+	unsigned long flags;
 	unsigned long rtime;
+	int rc = 0;
 
-	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_SET_U32);
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_MASK, 0);
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, JPEG_SET_U32);
+
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	jenc->pending_irq_status = 0;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
 	reinit_completion(&jenc->stop_complete);
-	jpeg_rw_bits(jenc, JPEG_V420_REG_INT_MASK, JPEG_V420_IRQ_STATUS_STOP_ACK_MSK, JPEG_SET_U32);
+	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_MASK, JPEG_V420_IRQ_STATUS_STOP_ACK_MSK, JPEG_SET_U32);
 
 	jpeg_wo_bits(jenc, JPEG_V420_REG_HW_CMD, JPEG_V420_CMD_HW_STOP_MSK, 1);
 
 	rtime = wait_for_completion_timeout(&jenc->stop_complete,
 					    msecs_to_jiffies(JPEG_STOP_TIMEOUT_MS));
-	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_MASK, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_CLR_U32);
-	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, JPEG_SET_U32);
-
 	if (!rtime) {
-		dev_err(jenc->dev, "encoder HW stop timeout\n");
-		return -ETIME;
+		jpeg_dump_state(jenc, "encoder HW stop timeout");
+		rc = -ETIME;
+
+		/*
+		 * Attempt a domain/core reset while IRQ is still enabled so a
+		 * single stop timeout does not leave the block wedged on the
+		 * shared TITAN_TOP_GDSC domain for subsequent encodes.
+		 */
+		if (!jpeg_reset_hw_wait(jenc, "encoder HW recovery reset timeout")) {
+			jpeg_clear_hw_queues(jenc);
+			dev_warn(jenc->dev,
+				 "recovered encoder via HW reset after stop timeout\n");
+		}
 	}
 
-	return 0;
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_MASK, 0);
+	jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, JPEG_SET_U32);
+
+	return rc;
 }
 
 static int jpeg_apply_fe_addr(struct jenc_context *ectx, struct qcom_jenc_queue *q,
@@ -1267,7 +1323,10 @@ static irqreturn_t op_jpeg_irq_bot(int irq, void *data)
 	u32 irq_status;
 	u32 irq_mask;
 
-	irq_status = READ_ONCE(jenc->pending_irq_status);
+	spin_lock_irqsave(&jenc->hw_lock, flags);
+	irq_status = jenc->pending_irq_status;
+	jenc->pending_irq_status = 0;
+	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
 	irq_mask = JPEG_V420_IRQ_STATUS_SESSION_DONE_MSK;
 	if (jpeg_bits_get(irq_mask, irq_status)) {
@@ -1327,34 +1386,33 @@ static irqreturn_t op_jpeg_irq_top(int irq, void *data)
 {
 	struct qcom_jenc_dev *jenc = data;
 	unsigned long flags;
+	irqreturn_t ret = IRQ_HANDLED;
+	u32 wake_mask = JPEG_V420_IRQ_STATUS_SESSION_DONE_MSK |
+			JPEG_V420_IRQ_STATUS_SESION_ERROR_MSK;
 	u32 irq_status;
-	u32 irq_mask;
 
 	spin_lock_irqsave(&jenc->hw_lock, flags);
 
 	irq_status = jpeg_io_read(jenc, JPEG_V420_REG_INT_STATUS);
-	jpeg_wo_bits(jenc, JPEG_V420_REG_INT_CLR, JPEG_V420_IRQ_STATUS_ALL_BITS, irq_status);
+	if (irq_status)
+		jpeg_io_write(jenc, JPEG_V420_REG_INT_CLR, irq_status);
 
-	irq_mask = JPEG_V420_IRQ_STATUS_RESET_ACK_MSK;
-	if (jpeg_bits_get(irq_mask, irq_status)) {
+	if (irq_status & JPEG_V420_IRQ_STATUS_RESET_ACK_MSK)
 		complete(&jenc->reset_complete);
-		spin_unlock_irqrestore(&jenc->hw_lock, flags);
-		return IRQ_HANDLED;
-	}
 
-	irq_mask = JPEG_V420_IRQ_STATUS_STOP_ACK_MSK;
-	if (jpeg_bits_get(irq_mask, irq_status)) {
+	if (irq_status & JPEG_V420_IRQ_STATUS_STOP_ACK_MSK) {
 		complete(&jenc->stop_complete);
 		dev_dbg(jenc->dev, "hardware stop acknowledged\n");
-		spin_unlock_irqrestore(&jenc->hw_lock, flags);
-		return IRQ_HANDLED;
 	}
 
-	WRITE_ONCE(jenc->pending_irq_status, irq_status);
+	if (irq_status & wake_mask) {
+		jenc->pending_irq_status |= irq_status & wake_mask;
+		ret = IRQ_WAKE_THREAD;
+	}
 
 	spin_unlock_irqrestore(&jenc->hw_lock, flags);
 
-	return IRQ_WAKE_THREAD;
+	return ret;
 }
 
 static void op_jpeg_get_hw_caps(struct qcom_jenc_dev *jenc, u32 *caps)
@@ -1600,6 +1658,12 @@ static int op_jpeg_release(struct jenc_context *ectx, struct vb2_queue *q)
 	}
 
 	if (!ref) {
+		/*
+		 * Wait for any in-flight threaded IRQ handler to finish
+		 * jpeg_stop() before jpeg_deinit() reprograms INT_MASK/HW_CMD.
+		 */
+		synchronize_irq(jenc->irq);
+
 		rc = jpeg_deinit(jenc);
 		if (rc)
 			dev_err(jenc->dev, "hardware exit failed\n");
