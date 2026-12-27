@@ -82,3 +82,9 @@ CONFIG_ZRAM_BACKEND_LZ4=y
 CONFIG_ZRAM_DEF_COMP_LZ4=y
 CONFIG_LRU_GEN=y
 CONFIG_LRU_GEN_ENABLED=y
+
+# eBPF tracepoint support for tb522fu-droidloom-freezer (rust_binder/binder_transaction).
+CONFIG_FTRACE=y
+CONFIG_KPROBES=y
+CONFIG_KPROBE_EVENTS=y
+CONFIG_BPF_EVENTS=y
