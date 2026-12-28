@@ -944,7 +944,8 @@
 		compatible = "qcom,sm8750-sndcard", "qcom,sm8450-sndcard";
 		model = "TB522FU";
 		pinctrl-names = "default";
-		pinctrl-0 = <&tb522fu_tdm_clk &tb522fu_tdm_ws &tb522fu_tdm_data>;
+		pinctrl-0 = <&tb522fu_tdm_clk &tb522fu_tdm_ws &tb522fu_tdm_data
+			     &tb522fu_tdm_data0>;
 		widgets = "Speaker", "Speaker0", "Speaker", "Speaker1",
 			  "Speaker", "Speaker2", "Speaker", "Speaker3",
 			  "Speaker", "Speaker4", "Speaker", "Speaker5";
@@ -975,6 +976,32 @@
 			link-name = "Secondary TDM Speakers";
 			cpu {
 				sound-dai = <&q6apmbedai SECONDARY_TDM_RX_0>;
+				dai-tdm-slot-num = <8>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-tx-mask = <1 1 1 1 1 1 1 1>;
+				dai-tdm-slot-rx-mask = <0>;
+			};
+			codec {
+				sound-dai = <&tb522fu_amp0>, <&tb522fu_amp1>,
+					    <&tb522fu_amp2>, <&tb522fu_amp3>,
+					    <&tb522fu_amp4>, <&tb522fu_amp5>;
+				dai-tdm-slot-num = <8>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-tx-mask = <0>;
+				dai-tdm-slot-rx-mask = <1 1 1 1 1 1 1 1>;
+			};
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		/* Secondary TDM TX input: six amplifier VI feedback slots on
+		 * GPIO122 (i2s1_data0). Static so the pre-coldplug sound card
+		 * always sees the full playback/capture link set. */
+		vi-feedback-dai-link {
+			link-name = "Secondary TDM VI Feedback";
+			cpu {
+				sound-dai = <&q6apmbedai SECONDARY_TDM_TX_0>;
 				dai-tdm-slot-num = <8>;
 				dai-tdm-slot-width = <32>;
 				dai-tdm-slot-tx-mask = <1 1 1 1 1 1 1 1>;
@@ -1105,6 +1132,11 @@
 		clocks = <&q6prmcc LPASS_CLK_ID_SEC_TDM_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
 		clock-names = "bclk";
 	};
+	dai@29 {
+		reg = <SECONDARY_TDM_TX_0>;
+		clocks = <&q6prmcc LPASS_CLK_ID_SEC_TDM_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
 };
 
 &tlmm {
@@ -1125,6 +1157,15 @@
 		function = "i2s1_data1";
 		drive-strength = <8>;
 		bias-disable;
+	};
+	tb522fu_tdm_data0: tb522fu-tdm-data0-state {
+		pins = "gpio122";
+		function = "i2s1_data0";
+		drive-strength = <8>;
+		bias-disable;
+		/* Static VI feedback requires this node without disturbing the
+		 * existing auto-assigned audio/camera phandle sequence. */
+		phandle = <0x301>;
 	};
 };
 

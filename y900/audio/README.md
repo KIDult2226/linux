@@ -39,15 +39,16 @@ is **PENDING** in the next controlled audio window.
   make -C "$KERNEL" O="$OUT" M="$ROOT/y900/audio/q6apm" \
     ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 modules
   ```
-- `vi/`: `tb522fu_vi.ko` pre-coldplug DT overlay module (source and generated
-  `vi.inc` overlay cells committed here; no firmware blob).
+- Static VI feedback DTB: `pinctrl gpio122 (i2s1_data0)`,
+  `q6apmbedai/dai@29` and `sound/vi-feedback-dai-link` are part of
+  `arch/arm64/boot/dts/qcom/sm8750-lenovo-y900-acm.dts`; the old
+  `tb522fu_vi.ko` pre-coldplug numeric-phandle overlay is retired.
 - `topology/`: m4 topology sources for volume-only/protection/full companion
   candidates. `topology/build-topology.py` builds the full companion
   SAL/SP_RX/SPLITTER graph from extracted inputs and validates the
   generated binary; see `topology/README.md`.
-- `deploy/`: guarded deploy/rollback/acceptance scripts and docs. Generated
-  `.ko`, topology `.bin`, ACF, and checksum manifests are private artifacts;
-  do not commit them to this public repository. The runtime audio firmware
+- Generated `.ko`, topology `.bin`, ACF, and checksum manifests are private
+  artifacts; do not commit them to this public repository. The runtime audio firmware
   blobs (Y900/TB522FU-only) are published directly in the public
   `y900-porting` repository: `audio/firmware/` (`TB522FU-skt-tplg.bin`,
   `aw88461_acf.bin`, `sp-bank.bin`, `sp-re.bin`) and release
@@ -76,12 +77,10 @@ The generated runtime topology/ACF files are also public in `y900-porting`
 remains reproducible with your own stock extracted inputs; the m4 source is
 public here.
 
-## Merge gate
+## Verification boundary
 
-After the guarded board window:
-1. Run `deploy/scripts/board-verify.sh` and `board-acceptance.sh` on the
-   deployed package (guarded first, then stock).
-2. Verify aplay 1023/raw 0xc016 at all six amps, no faults, and StockDAX
-   playback on internal speakers; keep rollback backup.
-3. Rebase this branch onto then-current `y900/loom10`, run CI, then merge to
-   `y900/loom10`. Do not merge before hardware evidence is recorded.
+The stock audio chain is merged into `y900/loom10`; board verification uses the
+normal kernel release + `self-update.sh` flow and pacman-installed firmware.
+Generated runtime blobs stay in private artifacts and the public
+`y900-porting/audio/firmware` release payloads; the retired guarded deploy
+scripts are no longer shipped.

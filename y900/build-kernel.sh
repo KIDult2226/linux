@@ -41,7 +41,7 @@ lib="$stage/usr/lib/modules/$REL"
 # Out-of-tree module dirs retain stale .o/.mod.o across config changes (e.g.
 # CONFIG_TRACEPOINTS/FTRACE changing struct module size while vermagic stays
 # identical), so always clean before building and verify this_module below.
-for oot_dir in y900/sd y900/npu y900/iris y900/gaze y900/aon-cam y900/camera/rear-main y900/audio/vi; do
+for oot_dir in y900/sd y900/npu y900/iris y900/gaze y900/aon-cam y900/camera/rear-main; do
 	make ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/$oot_dir" clean
 done
 make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/sd" modules
@@ -65,8 +65,6 @@ install -Dm644 y900/camera/rear-main/tb522fu_rear_capture.ko "$lib/extra/tb522fu
 # private inputs and are not stored in this public tree. In-tree aw88461 and
 # sc8280xp patches are already part of the normal modules target.
 AUDIO_INPUTS=${Y900_AUDIO_INPUTS:-$ROOT/y900/audio/private}
-make -j"$(nproc)" ARCH=arm64 LLVM=1 LOCALVERSION=-loom10 M="$ROOT/y900/audio/vi" modules
-install -Dm644 y900/audio/vi/tb522fu_vi.ko "$lib/extra/tb522fu_vi.ko"
 if [[ -f "$AUDIO_INPUTS/sp-bank.bin" && -f "$AUDIO_INPUTS/sp-re.bin" ]]; then
 	audio_tmp=$(mktemp -d /tmp/loom10-audio.XXXXXX)
 	cp -a y900/audio "$audio_tmp/audio"
@@ -76,7 +74,7 @@ if [[ -f "$AUDIO_INPUTS/sp-bank.bin" && -f "$AUDIO_INPUTS/sp-re.bin" ]]; then
 	install -Dm644 "$audio_tmp/audio/q6apm/snd-q6apm.ko" "$lib/kernel/sound/soc/qcom/qdsp6/snd-q6apm.ko"
 	install -Dm644 "$audio_tmp/audio/q6apm/q6apm-dai.ko" "$lib/kernel/sound/soc/qcom/qdsp6/q6apm-dai.ko"
 	rm -rf "$audio_tmp"
-	echo "Y900 audio: installed q6apm/vi modules"
+	echo "Y900 audio: installed q6apm modules (VI feedback is static in DTB)"
 else
 	echo "Y900 audio: private sp-bank.bin/sp-re.bin missing at $AUDIO_INPUTS; keeping in-tree q6apm"
 fi
