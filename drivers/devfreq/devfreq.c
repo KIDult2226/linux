@@ -1840,6 +1840,72 @@ static ssize_t polling_interval_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(polling_interval);
 
+static ssize_t upthreshold_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct devfreq *df = to_devfreq(dev);
+	struct devfreq_simple_ondemand_data *data = df->data;
+
+	if (!df->governor || !data ||
+	    strcmp(df->governor->name, DEVFREQ_GOV_SIMPLE_ONDEMAND) != 0)
+		return -EINVAL;
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(data->upthreshold) ?: 90);
+}
+
+static ssize_t upthreshold_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct devfreq *df = to_devfreq(dev);
+	struct devfreq_simple_ondemand_data *data = df->data;
+	unsigned int value;
+
+	if (!df->governor || !data ||
+	    strcmp(df->governor->name, DEVFREQ_GOV_SIMPLE_ONDEMAND) != 0)
+		return -EINVAL;
+	if (kstrtouint(buf, 10, &value) || value < 1 || value > 100)
+		return -EINVAL;
+	if (value <= READ_ONCE(data->downdifferential))
+		return -EINVAL;
+	WRITE_ONCE(data->upthreshold, value);
+	return count;
+}
+static DEVICE_ATTR_RW(upthreshold);
+
+static ssize_t downdifferential_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct devfreq *df = to_devfreq(dev);
+	struct devfreq_simple_ondemand_data *data = df->data;
+
+	if (!df->governor || !data ||
+	    strcmp(df->governor->name, DEVFREQ_GOV_SIMPLE_ONDEMAND) != 0)
+		return -EINVAL;
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(data->downdifferential) ?: 5);
+}
+
+static ssize_t downdifferential_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct devfreq *df = to_devfreq(dev);
+	struct devfreq_simple_ondemand_data *data = df->data;
+	unsigned int value;
+
+	if (!df->governor || !data ||
+	    strcmp(df->governor->name, DEVFREQ_GOV_SIMPLE_ONDEMAND) != 0)
+		return -EINVAL;
+	if (kstrtouint(buf, 10, &value) || value < 1 || value > 99)
+		return -EINVAL;
+	if (value >= READ_ONCE(data->upthreshold))
+		return -EINVAL;
+	WRITE_ONCE(data->downdifferential, value);
+	return count;
+}
+static DEVICE_ATTR_RW(downdifferential);
+
 static ssize_t timer_show(struct device *dev,
 			     struct device_attribute *attr, char *buf)
 {
@@ -1911,6 +1977,8 @@ static DEVICE_ATTR_RW(timer);
 
 static struct attribute *governor_attrs[] = {
 	&dev_attr_polling_interval.attr,
+	&dev_attr_upthreshold.attr,
+	&dev_attr_downdifferential.attr,
 	&dev_attr_timer.attr,
 	NULL
 };
@@ -1930,6 +1998,12 @@ static umode_t gov_attr_visible(struct kobject *kobj,
 
 	if (attr == &dev_attr_timer.attr &&
 	    IS_SUPPORTED_ATTR(df->governor->attrs, TIMER))
+		return attr->mode;
+
+	if ((attr == &dev_attr_upthreshold.attr ||
+	     attr == &dev_attr_downdifferential.attr) &&
+	    strcmp(df->governor->name, DEVFREQ_GOV_SIMPLE_ONDEMAND) == 0 &&
+	    df->data)
 		return attr->mode;
 
 	return 0;

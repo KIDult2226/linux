@@ -359,6 +359,7 @@ static void scmi_cpufreq_register_em(struct cpufreq_policy *policy)
 	struct em_data_callback em_cb = EM_DATA_CB(scmi_get_cpu_power);
 	enum scmi_power_scale power_scale = perf_ops->power_scale_get(ph);
 	struct scmi_data *priv = policy->driver_data;
+	unsigned int nr_opp;
 	bool em_power_scale = false;
 
 	/*
@@ -371,11 +372,32 @@ static void scmi_cpufreq_register_em(struct cpufreq_policy *policy)
 	if (!priv->nr_opp)
 		return;
 
+	/*
+	 * arch_topology locks its capacity reference to policy->cpuinfo.max_freq,
+	 * which excludes CPUFREQ_BOOST_FREQ entries while boost is off. Register
+	 * only the OPP states reachable at that reference so the EM performance
+	 * scale and cpu_capacity use the same maximum frequency (SM8750: 4.0896
+	 * GHz non-boost, not the 4.32 GHz boost OPP).
+	 */
+	nr_opp = 0;
+	if (policy->freq_table) {
+		for (unsigned int i = 0; policy->freq_table[i].frequency != CPUFREQ_TABLE_END; i++) {
+			unsigned int freq = policy->freq_table[i].frequency;
+
+			if (freq == CPUFREQ_ENTRY_INVALID)
+				continue;
+			if (freq <= policy->cpuinfo.max_freq)
+				nr_opp++;
+		}
+	}
+	if (!nr_opp)
+		nr_opp = priv->nr_opp;
+
 	if (power_scale == SCMI_POWER_MILLIWATTS
 	    || power_scale == SCMI_POWER_MICROWATTS)
 		em_power_scale = true;
 
-	em_dev_register_perf_domain(get_cpu_device(policy->cpu), priv->nr_opp,
+	em_dev_register_perf_domain(get_cpu_device(policy->cpu), nr_opp,
 				    &em_cb, priv->opp_shared_cpus,
 				    em_power_scale);
 }

@@ -14,6 +14,8 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/mutex.h>
+#include <linux/sysfs.h>
 #include <linux/pm_opp.h>
 #include <linux/regmap.h>
 #include <linux/sizes.h>
@@ -190,6 +192,13 @@ struct icc_bwmon {
 	unsigned int min_bw_kbps;
 	unsigned int target_kbps;
 	unsigned int current_kbps;
+
+	/* Runtime tunables (sysfs, default from icc_bwmon_data). */
+	unsigned int sample_ms;
+	unsigned int zone1_thres_count;
+	unsigned int zone3_thres_count;
+	unsigned int threshold_scale_pct;
+	struct mutex lock;
 };
 
 /* BWMON v4 */
@@ -556,13 +565,12 @@ static void bwmon_set_threshold(struct icc_bwmon *bwmon,
 	unsigned int thres;
 
 	thres = mult_frac(bwmon_kbps_to_count(bwmon, kbps),
-			  bwmon->data->sample_ms, MSEC_PER_SEC);
+			  READ_ONCE(bwmon->sample_ms), MSEC_PER_SEC);
 	regmap_field_write(reg, thres);
 }
 
 static void bwmon_start(struct icc_bwmon *bwmon)
 {
-	const struct icc_bwmon_data *data = bwmon->data;
 	u32 bw_low = 0;
 	int window;
 
@@ -571,7 +579,9 @@ static void bwmon_start(struct icc_bwmon *bwmon)
 
 	bwmon_clear_counters(bwmon, true);
 
-	window = mult_frac(bwmon->data->sample_ms, HW_TIMER_HZ, MSEC_PER_SEC);
+	window = mult_frac (bwmon->sample_ms, HW_TIMER_HZ, MSEC_PER_SEC);
+	if (window > 0xfffff)
+		window = 0xfffff;
 	/* Maximum sampling window: 0xffffff for v4 and 0xfffff for v5 */
 	regmap_field_write(bwmon->regs[F_SAMPLE_WINDOW], window);
 
@@ -582,11 +592,11 @@ static void bwmon_start(struct icc_bwmon *bwmon)
 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE0],
 			   BWMON_THRESHOLD_COUNT_ZONE0_DEFAULT);
 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE1],
-			   data->zone1_thres_count);
+			   bwmon->zone1_thres_count);
 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE2],
 			   BWMON_THRESHOLD_COUNT_ZONE2_DEFAULT);
 	regmap_field_write(bwmon->regs[F_THRESHOLD_COUNT_ZONE3],
-			   data->zone3_thres_count);
+			   bwmon->zone3_thres_count);
 
 	regmap_field_write(bwmon->regs[F_ZONE_ACTIONS_ZONE0],
 			   BWMON_ZONE_ACTIONS_ZONE0);
@@ -600,6 +610,127 @@ static void bwmon_start(struct icc_bwmon *bwmon)
 	bwmon_clear_irq(bwmon);
 	bwmon_enable(bwmon, BWMON_IRQ_ENABLE_MASK);
 }
+
+static int bwmon_restart(struct icc_bwmon *bwmon)
+{
+	int ret = 0;
+
+	mutex_lock(&bwmon->lock);
+	disable_irq(bwmon->irq);
+	bwmon_disable(bwmon);
+	bwmon_clear_counters(bwmon, true);
+	bwmon_clear_irq(bwmon);
+	bwmon_start(bwmon);
+	enable_irq(bwmon->irq);
+	mutex_unlock(&bwmon->lock);
+	return ret;
+}
+
+static ssize_t sample_ms_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(bwmon->sample_ms));
+}
+
+static ssize_t sample_ms_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val) || val < 1 || val > 100)
+		return -EINVAL;
+	WRITE_ONCE(bwmon->sample_ms, val);
+	if (bwmon_restart(bwmon))
+		return -EIO;
+	return count;
+}
+static DEVICE_ATTR_RW(sample_ms);
+
+static ssize_t zone1_thres_count_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(bwmon->zone1_thres_count));
+}
+
+static ssize_t zone1_thres_count_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val) || val < 1 || val > 255)
+		return -EINVAL;
+	WRITE_ONCE(bwmon->zone1_thres_count, val);
+	if (bwmon_restart(bwmon))
+		return -EIO;
+	return count;
+}
+static DEVICE_ATTR_RW(zone1_thres_count);
+
+static ssize_t zone3_thres_count_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(bwmon->zone3_thres_count));
+}
+
+static ssize_t zone3_thres_count_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val) || val < 1 || val > 255)
+		return -EINVAL;
+	WRITE_ONCE(bwmon->zone3_thres_count, val);
+	if (bwmon_restart(bwmon))
+		return -EIO;
+	return count;
+}
+static DEVICE_ATTR_RW(zone3_thres_count);
+
+static ssize_t threshold_scale_pct_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(bwmon->threshold_scale_pct));
+}
+
+static ssize_t threshold_scale_pct_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	struct icc_bwmon *bwmon = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 10, &val) || val < 50 || val > 200)
+		return -EINVAL;
+	WRITE_ONCE(bwmon->threshold_scale_pct, val);
+	return count;
+}
+static DEVICE_ATTR_RW(threshold_scale_pct);
+
+static struct attribute *bwmon_attrs[] = {
+	&dev_attr_sample_ms.attr,
+	&dev_attr_zone1_thres_count.attr,
+	&dev_attr_zone3_thres_count.attr,
+	&dev_attr_threshold_scale_pct.attr,
+	NULL
+};
+
+static const struct attribute_group bwmon_attr_group = {
+	.attrs = bwmon_attrs,
+};
 
 static irqreturn_t bwmon_intr(int irq, void *dev_id)
 {
@@ -637,7 +768,8 @@ static irqreturn_t bwmon_intr(int irq, void *dev_id)
 
 	max += 1;
 	max *= bwmon->data->count_unit_kb;
-	bwmon->target_kbps = mult_frac(max, MSEC_PER_SEC, bwmon->data->sample_ms);
+	bwmon->target_kbps = mult_frac(max, MSEC_PER_SEC,
+				       max_t(unsigned int, READ_ONCE(bwmon->sample_ms), 1));
 
 	return IRQ_WAKE_THREAD;
 }
@@ -668,7 +800,8 @@ static irqreturn_t bwmon_intr_thread(int irq, void *dev_id)
 	else
 		down_kbps = bw_kbps;
 
-	up_kbps = bwmon->target_kbps + 1;
+	up_kbps = mult_frac(bwmon->target_kbps + 1,
+			    READ_ONCE(bwmon->threshold_scale_pct), 100);
 
 	if (bwmon->target_kbps >= bwmon->max_bw_kbps)
 		irq_enable = BIT(1);
@@ -762,6 +895,11 @@ static int bwmon_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	bwmon->data = of_device_get_match_data(dev);
+	bwmon->sample_ms = bwmon->data->sample_ms;
+	bwmon->zone1_thres_count = bwmon->data->zone1_thres_count;
+	bwmon->zone3_thres_count = bwmon->data->zone3_thres_count;
+	bwmon->threshold_scale_pct = 100;
+	mutex_init(&bwmon->lock);
 
 	ret = bwmon_init_regmap(pdev, bwmon);
 	if (ret)
@@ -801,8 +939,11 @@ static int bwmon_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 
-	platform_set_drvdata(pdev, bwmon);
 	bwmon_start(bwmon);
+	platform_set_drvdata(pdev, bwmon);
+	ret = devm_device_add_group(dev, &bwmon_attr_group);
+	if (ret)
+		return ret;
 
 	return 0;
 }

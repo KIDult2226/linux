@@ -32,10 +32,10 @@ static int devfreq_simple_ondemand_func(struct devfreq *df,
 	stat = &df->last_status;
 
 	if (data) {
-		if (data->upthreshold)
-			dfso_upthreshold = data->upthreshold;
-		if (data->downdifferential)
-			dfso_downdifferential = data->downdifferential;
+		if (READ_ONCE(data->upthreshold))
+			dfso_upthreshold = READ_ONCE(data->upthreshold);
+		if (READ_ONCE(data->downdifferential))
+			dfso_downdifferential = READ_ONCE(data->downdifferential);
 	}
 	if (dfso_upthreshold > 100 ||
 	    dfso_upthreshold < dfso_downdifferential)
