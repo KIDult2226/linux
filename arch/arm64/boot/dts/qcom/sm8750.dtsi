@@ -7386,7 +7386,7 @@
 		};
 
 		cpuss-1-0-thermal {
-			thermal-sensors = <&tsens0 13>;
+			thermal-sensors = <&tsens1 5>;
 			polling-delay-passive = <100>;
 
 			trips {
