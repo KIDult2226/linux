@@ -10,7 +10,7 @@ define(`AR_MODULE_SAL',
 `        tokens "audioreach_tokens"'
 `        tuples."word.u32_data" {'
 `                AR_TKN_U32_MODULE_INSTANCE_ID STR($4)'
-`                AR_TKN_U32_MODULE_ID STR(MODULE_ID_SAL)'
+`                AR_TKN_U32_MODULE_ID "0x07001010"'
 `                AR_TKN_U32_MODULE_MAX_IP_PORTS STR($5)'
 `                AR_TKN_U32_MODULE_MAX_OP_PORTS STR($6)'
 `                AR_TKN_U32_MODULE_SRC_OP_PORT_ID STR($7)'

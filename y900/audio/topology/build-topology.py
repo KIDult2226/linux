@@ -30,6 +30,8 @@ DEFAULT_ACDB = (
 SKT_ACDB_SHA = "642c01f21ac5544b9f0053a6b8fc22e36f4c9f7277dff698a5ca90d603504d3c"
 SKT_ACDB_SG = 0xB0000008
 SKT_ACDB_IID = 0x4AAB
+MOJITO_LOWLATENCY_SHA = "42f3bd0edd842b37cb0fc2fa932a7dfeed61b0177620fe64818a519faa88f24c"
+MOJITO_SKT_SHA = "f47e5b667ed3ccca6c55c54928ab9c7b6ca2c852499a3ef82537f050979f2961"
 SKT_PARAMS = (
     (0x10013D14, 4, None),
     (0x10013D26, 11052, SKT_ACDB_SHA),
@@ -164,6 +166,43 @@ def build_skt_m4(acdb_path: Path, work: Path) -> None:
     )
 
 
+def build_skt_m4_mojito(inventory: Path, work: Path) -> None:
+    """Build the A/B control payload from the legacy Mojito lowlatency.bin."""
+    low = inventory / "q6apm-ready/music/work/lowlatency.bin"
+    if not low.is_file():
+        fail(f"required input not found: {low}")
+    params = bytearray(low.read_bytes())
+    if hashlib.sha256(low.read_bytes()).hexdigest() != MOJITO_LOWLATENCY_SHA:
+        fail(f"unexpected sha256 for {low}")
+    if len(params) != 11120:
+        fail(f"lowlatency.bin length {len(params)} != 11120")
+    pos = 0
+    for expected_param, expected_size in (
+        (0x10013D14, 4),
+        (0x10013D26, 11052),
+        (0x10013D52, 8),
+    ):
+        if pos + 16 > len(params):
+            fail("truncated lowlatency.bin header")
+        hdr = struct.unpack_from("<4I", params, pos)
+        if hdr != (0x6EB5, expected_param, expected_size, 0):
+            fail(f"unexpected SKT header at {pos}: {hdr}")
+        struct.pack_into("<I", params, pos, 0x6103)
+        if expected_param == 0x10013D26:
+            payload = bytes(params[pos + 16:pos + 16 + expected_size])
+            if hashlib.sha256(payload).hexdigest() != MOJITO_SKT_SHA:
+                fail("Mojito payload sha256 mismatch")
+            if payload[4:10] != b"Mojito":
+                fail("SKT payload is not Mojito")
+        pos += 16 + ((expected_size + 7) & ~7)
+    if pos != len(params):
+        fail(f"unexpected SKT payload length {pos} != {len(params)}")
+    config = struct.pack("<4I", 16 + pos, 0x01001006, 0, 0) + params
+    (work / "skt-cal.m4").write_text(
+        ",".join(f"0x{word:08x}" for (word,) in struct.iter_unpack("<I", config))
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--inventory", type=Path,
@@ -175,6 +214,8 @@ def main() -> int:
     ap.add_argument("--acdb", type=Path,
                     default=Path(os.environ.get("Y900_ACDB", DEFAULT_ACDB)),
                     help="vendor QRD_sun_sku2_acdb_cal.acdb with deep-buffer SKTune payload")
+    ap.add_argument("--skt-source", choices=("acdb", "mojito"), default="acdb",
+                    help="acdb = 642c deep-buffer SKTune (default); mojito = legacy A/B control")
     ap.add_argument("--iir", action="store_true",
                     help="include device40.mbdrc1/mfc3 (disable it at runtime with iir_mbdrc_enable=0)")
     ap.add_argument("--output", type=Path, default=None)
@@ -183,7 +224,7 @@ def main() -> int:
 
     inventory = need_dir("inventory", args.inventory)
     vi_topology = need_dir("vi topology", args.vi_topology)
-    if not args.acdb.is_file():
+    if args.skt_source == "acdb" and not args.acdb.is_file():
         fail(f"ACDB not found: {args.acdb}")
     for tool in ("m4", "alsatplg"):
         if not shutil.which(tool):
@@ -191,7 +232,10 @@ def main() -> int:
 
     work = Path(tempfile.mkdtemp(prefix="tb522fu-topology-"))
     try:
-        build_skt_m4(args.acdb, work)
+        if args.skt_source == "mojito":
+            build_skt_m4_mojito(inventory, work)
+        else:
+            build_skt_m4(args.acdb, work)
         includes = [
             "-I", str(work),
             "-I", str(inventory / "sp-playback"),
@@ -226,10 +270,14 @@ def main() -> int:
             fail("IIR topology is missing device40.mbdrc1")
         if not args.iir and b"device40.mbdrc1" in blob:
             fail("non-IIR topology unexpectedly contains device40.mbdrc1")
-        if b"SKTune" not in blob or b"awinic" not in blob:
-            fail("generated topology is missing SKTune/awinic payload")
-        if b"Mojito" in blob or b"Lenove" in blob:
-            fail("generated topology still contains the old Mojito SKT payload")
+        if args.skt_source == "acdb":
+            if b"SKTune" not in blob or b"awinic" not in blob:
+                fail("generated topology is missing SKTune/awinic payload")
+            if b"Mojito" in blob or b"Lenove" in blob:
+                fail("generated topology still contains the old Mojito SKT payload")
+        else:
+            if b"Mojito" not in blob:
+                fail("generated topology is missing Mojito SKT payload")
         print(f"TOPOLOGY_OK {out} {len(blob)} bytes sha256={hashlib.sha256(blob).hexdigest()}")
         return 0
     finally:
