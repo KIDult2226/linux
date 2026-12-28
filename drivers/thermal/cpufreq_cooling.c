@@ -332,7 +332,9 @@ static int cpufreq_power2state(struct thermal_cooling_device *cdev,
 static inline bool em_is_sane(struct cpufreq_cooling_device *cpufreq_cdev,
 			      struct em_perf_domain *em) {
 	struct cpufreq_policy *policy;
-	unsigned int nr_levels;
+	struct em_perf_state *table;
+	unsigned int nr_levels, em_levels;
+	unsigned int top_freq;
 
 	if (!em || em_is_artificial(em))
 		return false;
@@ -345,14 +347,33 @@ static inline bool em_is_sane(struct cpufreq_cooling_device *cpufreq_cdev,
 		return false;
 	}
 
+	em_levels = em_pd_nr_perf_states(em);
 	nr_levels = cpufreq_cdev->max_level + 1;
-	if (em_pd_nr_perf_states(em) != nr_levels) {
-		pr_err("The number of performance states in pd %*pbl (%u) doesn't match the number of cooling levels (%u)\n",
-			cpumask_pr_args(em_span_cpus(em)),
-			em_pd_nr_perf_states(em), nr_levels);
+	if (em_levels > nr_levels) {
+		pr_err("The number of performance states in pd %*pbl (%u) exceeds cooling levels (%u)\n",
+			cpumask_pr_args(em_span_cpus(em)), em_levels, nr_levels);
 		return false;
 	}
 
+	/*
+	 * A cpufreq table can carry CPUFREQ_BOOST_FREQ entries above
+	 * policy->cpuinfo.max_freq while a driver registers EM states only up to
+	 * that non-boost reference. Use the EM state count for the cooling
+	 * device levels so state2power()/power2state() index the EM table safely,
+	 * while keeping the capacity/EM baseline aligned.
+	 */
+	rcu_read_lock();
+	table = em_perf_state_from_pd(em);
+	top_freq = em_levels ? table[em_levels - 1].frequency : 0;
+	rcu_read_unlock();
+	if (top_freq != policy->cpuinfo.max_freq) {
+		pr_err("The highest frequency in pd %*pbl (%u kHz) doesn't match cpuinfo.max_freq (%u kHz)\n",
+			cpumask_pr_args(em_span_cpus(em)), top_freq,
+			policy->cpuinfo.max_freq);
+		return false;
+	}
+
+	cpufreq_cdev->max_level = em_levels - 1;
 	return true;
 }
 #endif /* CONFIG_THERMAL_GOV_POWER_ALLOCATOR */
