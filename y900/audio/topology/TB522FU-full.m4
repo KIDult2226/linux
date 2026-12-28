@@ -77,13 +77,13 @@ SectionWidget."device40.skt" {
 }
 # Stock LL volume control: instance 0x4057, master gain 1.0 (0x2000), before 8ch MFC.
 AR_MODULE_VOL_CTRL(1, 1, 1, 0x00004057, 1, 1, 1, 2, 0x00006101)
-AR_MODULE_MFC_CFG(2, 1, 1, 0x00006101, 1, 1, 1, 10, 0x00004012)
+AR_MODULE_MFC_CFG(2, 1, 1, 0x00006101, 1, 1, 1, 2, 0x00004012)
 # Stock companion protection limiter (SAL 0x07001010 @ 0x4012), before SP_RX.
-AR_MODULE_SAL(1, 1, 1, 0x00004012, 21, 1, 1, 2, 0x00004617)
+AR_MODULE_SAL(1, 1, 1, 0x00004012, 24, 1, 1, 2, 0x00004617)
 # Stock companion chain: SAL 0x4012 -> logger 0x4617 -> SP_RX 0x49fb ->
 # SPLITTER 0x418e -> logger 0x4007 -> TDM_RX.
 AR_MODULE_LOG(2, 1, 1, 0x00004617, 1, 1, 1, 2, 0x00001586, 0x00004024, 0, 0x000049fb)
-AR_MODULE_SPLITTER(1, 1, 1, 0x0000418e, 1, 8, 1, 2, 0x00004007)
+AR_MODULE_SPLITTER(1, 1, 1, 0x0000418e, 1, 23, 1, 2, 0x00004007)
 AR_MODULE_LOG(3, 1, 1, 0x00004007, 1, 1, 1, 2, 0x00001586, 0x00000d00, 0, 0x000049f6)
 SectionVendorTuples."device40.sp_rx_tuples" {
 	tokens "audioreach_tokens"

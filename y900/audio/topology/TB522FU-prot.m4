@@ -75,9 +75,9 @@ SectionWidget."device40.skt" {
 }
 # Stock LL volume control: instance 0x4057, master gain 1.0 (0x2000), before 8ch MFC.
 AR_MODULE_VOL_CTRL(1, 1, 1, 0x00004057, 1, 1, 1, 2, 0x00006101)
-AR_MODULE_MFC_CFG(2, 1, 1, 0x00006101, 1, 1, 1, 10, 0x00004012)
+AR_MODULE_MFC_CFG(2, 1, 1, 0x00006101, 1, 1, 1, 2, 0x00004012)
 # Stock companion protection limiter (SAL 0x07001010 @ 0x4012), before SP_RX.
-AR_MODULE_SAL(1, 1, 1, 0x00004012, 21, 1, 1, 2, 0x000049fb)
+AR_MODULE_SAL(1, 1, 1, 0x00004012, 24, 1, 1, 2, 0x000049fb)
 SectionVendorTuples."device40.sp_rx_tuples" {
 	tokens "audioreach_tokens"
 	tuples."word.u32_data" {
