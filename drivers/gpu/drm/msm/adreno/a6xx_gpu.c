@@ -2305,6 +2305,8 @@ static int a6xx_get_ctx_timestamp(struct msm_ringbuffer *ring, uint64_t *value)
 	struct msm_gpu *gpu = ring->gpu;
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	u32 reg = adreno_is_a8xx(adreno_gpu) ? REG_A8XX_CP_ALWAYS_ON_CONTEXT :
+					      REG_A6XX_CP_ALWAYS_ON_CONTEXT;
 	int ret = 0;
 
 	/* Inhibit IFPC while accessing registers: */
@@ -2322,9 +2324,9 @@ static int a6xx_get_ctx_timestamp(struct msm_ringbuffer *ring, uint64_t *value)
 		if (a6xx_in_preempt(a6xx_gpu) || ring != a6xx_gpu->cur_ring)
 			return -EBUSY;
 
-		*value = gpu_read64(gpu, REG_A6XX_CP_ALWAYS_ON_CONTEXT);
+		*value = gpu_read64(gpu, reg);
 	} else
-		*value = gpu_read64(gpu, REG_A6XX_CP_ALWAYS_ON_CONTEXT);
+		*value = gpu_read64(gpu, reg);
 
 	return ret;
 }
@@ -2950,6 +2952,7 @@ const struct adreno_gpu_funcs a8xx_gpu_funcs = {
 		.progress = a8xx_progress,
 		.ifpc_update = a6xx_gmu_ifpc_update,
 		.perfcntr_configure = a6xx_perfcntr_configure,
+		.get_ctx_timestamp = a6xx_get_ctx_timestamp,
 		.perfcntr_flush = a8xx_perfcntr_flush,
 	},
 	.init = a6xx_gpu_init,
