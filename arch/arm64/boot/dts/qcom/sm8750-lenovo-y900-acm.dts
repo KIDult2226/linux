@@ -1070,10 +1070,12 @@
 	};
 };
 
-/* Stock redriver candidates: NB7VPQ904M on SE5 @0x1c, PS5169 on SE10 @0x28. */
-&i2c5 {
-	status = "okay";
-};
+/*
+ * QUPv3_1 SE5 (i2c5 @ 0xa94000, GPIO 52/53) is owned by the ADSP
+ * charger_pd/battery stack (external fuel gauge).  The stock redriver
+ * candidate NB7VPQ904M @0x1c is absent; never enable this bus from Linux,
+ * because geni_i2c reprograms the shared SE and breaks ADSP battery/PD I2C.
+ */
 
 /* WCD939x USBSS analog/SBU switch for USB-C alt-mode. */
 &i2c3 {
