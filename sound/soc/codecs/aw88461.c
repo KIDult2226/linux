@@ -8,6 +8,8 @@
 #include <linux/firmware.h>
 #include <linux/i2c.h>
 #include <linux/jiffies.h>
+#include <linux/kstrtox.h>
+#include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pm.h>
@@ -33,6 +35,50 @@ MODULE_PARM_DESC(monitor, "Enable factory ACF temperature/VBAT ipeak and gain de
 static unsigned int continuous_iv_mask;
 module_param(continuous_iv_mask, uint, 0400);
 MODULE_PARM_DESC(continuous_iv_mask, "Disable PSM on selected channels for the next playback");
+
+/*
+ * Fixed ACF profile_volume bias (22 on TB522FU, so SYSCTRL2 sits at 0xc016).
+ * Writing 1 removes that constant bias from the attenuation calculation and
+ * immediately refreshes SYSCTRL2 on every online amplifier to 0xc000 at max
+ * volume.  The ACF monitor gain floor (awm_apply_gain_floor) still applies.
+ */
+static bool aw88461_waive_profile_volume;
+static LIST_HEAD(aw88461_amps);
+static DEFINE_MUTEX(aw88461_amps_lock);
+
+static int aw88461_refresh_online_amps(void);
+
+static int aw88461_waive_profile_volume_set(const char *val,
+					    const struct kernel_param *kp)
+{
+	bool old, new;
+	int ret;
+
+	ret = kstrtobool(val, &new);
+	if (ret)
+		return ret;
+	old = READ_ONCE(aw88461_waive_profile_volume);
+	if (old == new)
+		return 0;
+	WRITE_ONCE(aw88461_waive_profile_volume, new);
+	ret = aw88461_refresh_online_amps();
+	if (ret) {
+		pr_err("aw88461: profile_volume waiver=%u refresh failed: %d; restoring %u\n",
+		       new, ret, old);
+		WRITE_ONCE(aw88461_waive_profile_volume, old);
+		aw88461_refresh_online_amps();
+	}
+	return ret;
+}
+
+static const struct kernel_param_ops aw88461_waive_profile_volume_ops = {
+	.set = aw88461_waive_profile_volume_set,
+	.get = param_get_bool,
+};
+module_param_cb(waive_profile_volume, &aw88461_waive_profile_volume_ops,
+		&aw88461_waive_profile_volume, 0644);
+MODULE_PARM_DESC(waive_profile_volume,
+	"Waive fixed ACF profile_volume bias at runtime (default 0; 1 refreshes online amplifiers' SYSCTRL2 without bypassing the monitor gain floor)");
 
 #define AW88461_ID		0x00
 #define AW88461_SYSST		0x01
@@ -95,6 +141,7 @@ struct aw88461 {
 	bool faulted;
 	bool reset_deasserted;
 	bool tdm;
+	struct list_head list;
 };
 
 static const struct regmap_config aw88461_regmap_config = {
@@ -153,8 +200,13 @@ static int aw88461_fade(struct aw88461 *amp, int from, int to,
 static unsigned int aw88461_effective_att_for(struct aw88461 *amp,
 					      unsigned int volume)
 {
-	unsigned int att = amp->profile_volume + 1023U - volume;
+	unsigned int bias = READ_ONCE(aw88461_waive_profile_volume) ?
+			    0U : amp->profile_volume;
+	unsigned int att;
 
+	if (volume > 1023U)
+		volume = 1023U;
+	att = 1023U - volume + bias;
 	if (att > 1023U)
 		att = 1023U;
 	return awm_apply_gain_floor((awm_u16)att, amp->mon_gain);
@@ -163,6 +215,57 @@ static unsigned int aw88461_effective_att_for(struct aw88461 *amp,
 static unsigned int aw88461_effective_att(struct aw88461 *amp)
 {
 	return aw88461_effective_att_for(amp, amp->volume);
+}
+
+static int aw88461_refresh_online_amps(void)
+{
+	struct aw88461 *amp;
+	unsigned int waive = READ_ONCE(aw88461_waive_profile_volume);
+	int online = 0, updated = 0, errors = 0, first_err = 0;
+
+	mutex_lock(&aw88461_amps_lock);
+	list_for_each_entry(amp, &aw88461_amps, list) {
+		unsigned int att, cur = 0;
+		int ret;
+
+		mutex_lock(&amp->lock);
+		if (!amp->powered || amp->faulted) {
+			mutex_unlock(&amp->lock);
+			continue;
+		}
+		online++;
+		att = aw88461_effective_att(amp);
+		ret = regmap_read(amp->aw_dev.regmap, AW88461_SYSCTRL2, &cur);
+		if (ret)
+			goto amp_error;
+		if ((cur & AW88461_VOLUME) != att) {
+			ret = aw88461_set_volume(amp, att);
+			if (ret)
+				goto amp_error;
+			ret = regmap_read(amp->aw_dev.regmap, AW88461_SYSCTRL2,
+					  &cur);
+			if (ret)
+				goto amp_error;
+			updated++;
+		}
+		dev_info(amp->aw_dev.dev,
+			 "profile_volume waiver=%u: profile_volume=%u mon_gain=0x%x att=%u SYSCTRL2=0x%04x\n",
+			 waive, amp->profile_volume, amp->mon_gain, att, cur);
+		mutex_unlock(&amp->lock);
+		continue;
+amp_error:
+		errors++;
+		if (!first_err)
+			first_err = ret;
+		dev_err(amp->aw_dev.dev,
+			"profile_volume waiver=%u refresh failed: %d (SYSCTRL2 readback=0x%04x)\n",
+			waive, ret, cur);
+		mutex_unlock(&amp->lock);
+	}
+	mutex_unlock(&aw88461_amps_lock);
+	pr_info("aw88461: profile_volume waiver=%u refresh: online=%d updated=%d errors=%d\n",
+		waive, online, updated, errors);
+	return first_err;
 }
 
 /*
@@ -894,6 +997,15 @@ static const struct snd_soc_component_driver aw88461_component = {
 	.num_dapm_routes = ARRAY_SIZE(aw88461_routes),
 };
 
+static void aw88461_unregister_amp(void *data)
+{
+	struct aw88461 *amp = data;
+
+	mutex_lock(&aw88461_amps_lock);
+	list_del(&amp->list);
+	mutex_unlock(&aw88461_amps_lock);
+}
+
 static int aw88461_probe(struct i2c_client *client)
 {
 	struct aw88461 *amp;
@@ -958,6 +1070,12 @@ static int aw88461_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 	ret = devm_add_action_or_reset(&client->dev, aw88461_cancel_work, amp);
+	if (ret)
+		return ret;
+	mutex_lock(&aw88461_amps_lock);
+	list_add_tail(&amp->list, &aw88461_amps);
+	mutex_unlock(&aw88461_amps_lock);
+	ret = devm_add_action_or_reset(&client->dev, aw88461_unregister_amp, amp);
 	if (ret)
 		return ret;
 	return devm_snd_soc_register_component(&client->dev, &aw88461_component,
