@@ -7039,6 +7039,12 @@
 			thermal-sensors = <&tsens0 1>;
 
 			trips {
+
+				cpu000_alert: cpu-0-0-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7051,12 +7057,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu000_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-0-1-thermal {
 			thermal-sensors = <&tsens0 2>;
 
 			trips {
+
+				cpu001_alert: cpu-0-0-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7069,12 +7088,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu001_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-1-0-thermal {
 			thermal-sensors = <&tsens0 3>;
 
 			trips {
+
+				cpu010_alert: cpu-0-1-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7087,12 +7119,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu010_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-1-1-thermal {
 			thermal-sensors = <&tsens0 4>;
 
 			trips {
+
+				cpu011_alert: cpu-0-1-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7105,12 +7150,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu011_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-2-0-thermal {
 			thermal-sensors = <&tsens0 5>;
 
 			trips {
+
+				cpu020_alert: cpu-0-2-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7123,12 +7181,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu020_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-2-1-thermal {
 			thermal-sensors = <&tsens0 6>;
 
 			trips {
+
+				cpu021_alert: cpu-0-2-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7141,12 +7212,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu021_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-3-0-thermal {
 			thermal-sensors = <&tsens0 7>;
 
 			trips {
+
+				cpu030_alert: cpu-0-3-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7159,12 +7243,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu030_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-3-1-thermal {
 			thermal-sensors = <&tsens0 8>;
 
 			trips {
+
+				cpu031_alert: cpu-0-3-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7177,12 +7274,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu031_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-4-0-thermal {
 			thermal-sensors = <&tsens0 9>;
 
 			trips {
+
+				cpu040_alert: cpu-0-4-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7195,12 +7305,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu040_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-4-1-thermal {
 			thermal-sensors = <&tsens0 10>;
 
 			trips {
+
+				cpu041_alert: cpu-0-4-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7213,12 +7336,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu041_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-5-0-thermal {
 			thermal-sensors = <&tsens0 11>;
 
 			trips {
+
+				cpu050_alert: cpu-0-5-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7231,12 +7367,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu050_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-0-5-1-thermal {
 			thermal-sensors = <&tsens0 12>;
 
 			trips {
+
+				cpu051_alert: cpu-0-5-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7249,6 +7398,13 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu051_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpuss-0-0-thermal {
@@ -7256,6 +7412,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+				cpuss0_switch_on: cpuss0-switch-on {
+					temperature = <45000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpuss0_alert0: cpuss0_alert0 {
 					temperature = <75000>;
 					hysteresis = <2000>;
@@ -7323,6 +7485,12 @@
 			thermal-sensors = <&tsens1 1>;
 
 			trips {
+
+				cpu100_alert: cpu-1-0-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7335,12 +7503,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu100_alert>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-1-0-1-thermal {
 			thermal-sensors = <&tsens1 2>;
 
 			trips {
+
+				cpu101_alert: cpu-1-0-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7353,12 +7534,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu101_alert>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-1-1-0-thermal {
 			thermal-sensors = <&tsens1 3>;
 
 			trips {
+
+				cpu110_alert: cpu-1-1-0-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7371,12 +7565,25 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu110_alert>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu-1-1-1-thermal {
 			thermal-sensors = <&tsens1 4>;
 
 			trips {
+
+				cpu111_alert: cpu-1-1-1-thermal-alert {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
@@ -7389,6 +7596,13 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu111_alert>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpuss-1-0-thermal {
@@ -7396,6 +7610,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+				cpuss1_switch_on: cpuss1-switch-on {
+					temperature = <45000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpuss1_alert0: cpuss1_alert0 {
 					temperature = <75000>;
 					hysteresis = <2000>;
