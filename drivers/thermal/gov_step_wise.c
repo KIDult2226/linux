@@ -55,15 +55,20 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 			return clamp(cur_state + 1, instance->lower, instance->upper);
 
 		/*
-		 * If the zone temperature is falling, the cooling level can
-		 * be reduced, but it should still be above the lower state of
-		 * the given thermal instance to pull the temperature further
-		 * down.
+		 * While the zone is still above its trip, keep the cooling level
+		 * instead of easing off on a momentarily falling trend.  Cooling
+		 * devices are commonly shared by several zones (for example the
+		 * per-core CPU sensors and the cluster/IPA governor on Y900), and
+		 * dropping the shared state while the zone is still above the trip
+		 * lets the temperature run away between polls.
 		 */
-		if (trend == THERMAL_TREND_DROPPING)
-			return clamp(cur_state - 1,
-				     min(instance->lower + 1, instance->upper),
+		if (trend == THERMAL_TREND_DROPPING) {
+			if (instance->target == THERMAL_NO_TARGET)
+				return clamp(cur_state + 1, instance->lower,
+					     instance->upper);
+			return clamp(instance->target, instance->lower,
 				     instance->upper);
+		}
 	} else if (trend == THERMAL_TREND_DROPPING) {
 		/*
 		 * If 'throttle' is false, no mitigation is necessary and
