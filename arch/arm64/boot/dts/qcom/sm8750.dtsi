@@ -7037,6 +7037,7 @@
 
 		cpu-0-0-0-thermal {
 			thermal-sensors = <&tsens0 1>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7068,6 +7069,7 @@
 
 		cpu-0-0-1-thermal {
 			thermal-sensors = <&tsens0 2>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7099,6 +7101,7 @@
 
 		cpu-0-1-0-thermal {
 			thermal-sensors = <&tsens0 3>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7130,6 +7133,7 @@
 
 		cpu-0-1-1-thermal {
 			thermal-sensors = <&tsens0 4>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7161,6 +7165,7 @@
 
 		cpu-0-2-0-thermal {
 			thermal-sensors = <&tsens0 5>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7192,6 +7197,7 @@
 
 		cpu-0-2-1-thermal {
 			thermal-sensors = <&tsens0 6>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7223,6 +7229,7 @@
 
 		cpu-0-3-0-thermal {
 			thermal-sensors = <&tsens0 7>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7254,6 +7261,7 @@
 
 		cpu-0-3-1-thermal {
 			thermal-sensors = <&tsens0 8>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7285,6 +7293,7 @@
 
 		cpu-0-4-0-thermal {
 			thermal-sensors = <&tsens0 9>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7316,6 +7325,7 @@
 
 		cpu-0-4-1-thermal {
 			thermal-sensors = <&tsens0 10>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7347,6 +7357,7 @@
 
 		cpu-0-5-0-thermal {
 			thermal-sensors = <&tsens0 11>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7378,6 +7389,7 @@
 
 		cpu-0-5-1-thermal {
 			thermal-sensors = <&tsens0 12>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7483,6 +7495,7 @@
 
 		cpu-1-0-0-thermal {
 			thermal-sensors = <&tsens1 1>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7514,6 +7527,7 @@
 
 		cpu-1-0-1-thermal {
 			thermal-sensors = <&tsens1 2>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7545,6 +7559,7 @@
 
 		cpu-1-1-0-thermal {
 			thermal-sensors = <&tsens1 3>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7576,6 +7591,7 @@
 
 		cpu-1-1-1-thermal {
 			thermal-sensors = <&tsens1 4>;
+			polling-delay-passive = <100>;
 
 			trips {
 
@@ -7681,6 +7697,7 @@
 
 		gpuss0-thermal {
 			thermal-sensors = <&tsens2 1>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss0_alert0: gpuss0-alert0 {
@@ -7706,6 +7723,7 @@
 
 		gpuss1-thermal {
 			thermal-sensors = <&tsens2 2>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss1_alert0: gpuss1-alert0 {
@@ -7731,6 +7749,7 @@
 
 		gpuss2-thermal {
 			thermal-sensors = <&tsens2 3>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss2_alert0: gpuss2-alert0 {
@@ -7756,6 +7775,7 @@
 
 		gpuss3-thermal {
 			thermal-sensors = <&tsens2 4>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss3_alert0: gpuss3-alert0 {
@@ -7781,6 +7801,7 @@
 
 		gpuss4-thermal {
 			thermal-sensors = <&tsens2 5>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss4_alert0: gpuss4-alert0 {
@@ -7806,6 +7827,7 @@
 
 		gpuss5-thermal {
 			thermal-sensors = <&tsens2 6>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss5_alert0: gpuss5-alert0 {
@@ -7831,6 +7853,7 @@
 
 		gpuss6-thermal {
 			thermal-sensors = <&tsens2 7>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss6_alert0: gpuss6-alert0 {
@@ -7856,6 +7879,7 @@
 
 		gpuss7-thermal {
 			thermal-sensors = <&tsens2 8>;
+			polling-delay-passive = <100>;
 
 			trips {
 				gpuss7_alert0: gpuss7-alert0 {
