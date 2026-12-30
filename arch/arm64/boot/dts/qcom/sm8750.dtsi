@@ -2300,6 +2300,7 @@
 
 				opp-160000000 {
 					opp-hz = /bits/ 64 <160000000>;
+					opp-microwatt = <232000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D3>;
 					opp-peak-kBps = <2136718>;
 					opp-supported-hw = <0x1f>;
@@ -2307,6 +2308,7 @@
 
 				opp-222000000 {
 					opp-hz = /bits/ 64 <222000000>;
+					opp-microwatt = <237000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D2>;
 					opp-peak-kBps = <2136718>;
 					opp-supported-hw = <0x1f>;
@@ -2314,6 +2316,7 @@
 
 				opp-342000000 {
 					opp-hz = /bits/ 64 <342000000>;
+					opp-microwatt = <251000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D1>;
 					opp-peak-kBps = <5285156>;
 					opp-supported-hw = <0x1f>;
@@ -2321,6 +2324,7 @@
 
 				opp-389000000 {
 					opp-hz = /bits/ 64 <389000000>;
+					opp-microwatt = <261000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D0>;
 					opp-peak-kBps = <6074218>;
 					qcom,opp-acd-level = <0xc8285ffd>;
@@ -2329,6 +2333,7 @@
 
 				opp-443000000 {
 					opp-hz = /bits/ 64 <443000000>;
+					opp-microwatt = <274000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
 					opp-peak-kBps = <6074218>;
 					qcom,opp-acd-level = <0xc02e5ffd>;
@@ -2337,6 +2342,7 @@
 
 				opp-525000000 {
 					opp-hz = /bits/ 64 <525000000>;
+					opp-microwatt = <293000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L1>;
 					opp-peak-kBps = <6074218>;
 					qcom,opp-acd-level = <0xc02e5ffd>;
@@ -2345,6 +2351,7 @@
 
 				opp-607000000 {
 					opp-hz = /bits/ 64 <607000000>;
+					opp-microwatt = <311000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS>;
 					opp-peak-kBps = <8171875>;
 					qcom,opp-acd-level = <0xa82e5ffd>;
@@ -2353,6 +2360,7 @@
 
 				opp-660000000 {
 					opp-hz = /bits/ 64 <660000000>;
+					opp-microwatt = <328000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L0>;
 					opp-peak-kBps = <8171875>;
 					qcom,opp-acd-level = <0x882c5ffd>;
@@ -2361,6 +2369,7 @@
 
 				opp-734000000 {
 					opp-hz = /bits/ 64 <734000000>;
+					opp-microwatt = <521000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
 					opp-peak-kBps = <12449218>;
 					qcom,opp-acd-level = <0xa82a5ffd>;
@@ -2369,6 +2378,7 @@
 
 				opp-832000000 {
 					opp-hz = /bits/ 64 <832000000>;
+					opp-microwatt = <616000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L2>;
 					opp-peak-kBps = <16500000>;
 					qcom,opp-acd-level = <0x882a5ffd>;
@@ -2377,6 +2387,7 @@
 
 				opp-900000000-0 {
 					opp-hz = /bits/ 64 <900000000>;
+					opp-microwatt = <653000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
 					opp-peak-kBps = <16500000>;
 					qcom,opp-acd-level = <0x882a5ffd>;
@@ -2386,6 +2397,7 @@
 				/* Only applicable for SKUs which has 900Mhz as Fmax */
 				opp-900000000-1 {
 					opp-hz = /bits/ 64 <900000000>;
+					opp-microwatt = <653000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
 					opp-peak-kBps = <18597656>;
 					qcom,opp-acd-level = <0x882a5ffd>;
@@ -2394,6 +2406,7 @@
 
 				opp-967000000 {
 					opp-hz = /bits/ 64 <967000000>;
+					opp-microwatt = <689000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
 					opp-peak-kBps = <18597656>;
 					qcom,opp-acd-level = <0x882a5ffd>;
@@ -2402,6 +2415,7 @@
 
 				opp-1050000000 {
 					opp-hz = /bits/ 64 <1050000000>;
+					opp-microwatt = <732000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
 					opp-peak-kBps = <18597656>;
 					qcom,opp-acd-level = <0xa8295ffd>;
@@ -2410,6 +2424,7 @@
 
 				opp-1100000000 {
 					opp-hz = /bits/ 64 <1100000000>;
+					opp-microwatt = <753000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L3>;
 					opp-peak-kBps = <18597656>;
 					qcom,opp-acd-level = <0x88295ffd>;
@@ -2418,6 +2433,7 @@
 
 				opp-1150000000 {
 					opp-hz = /bits/ 64 <1150000000>;
+					opp-microwatt = <779000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L3>;
 					opp-peak-kBps = <18597656>;
 					qcom,opp-acd-level = <0x88295ffd>;
@@ -2426,6 +2442,7 @@
 
 				opp-1200000000 {
 					opp-hz = /bits/ 64 <1200000000>;
+					opp-microwatt = <811000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L4>;
 					opp-peak-kBps = <18597656>;
 					qcom,opp-acd-level = <0x88295ffd>;
@@ -7454,6 +7471,10 @@
 					trip = <&cpuss0_alert0>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
+				map1 {
+					trip = <&cpuss0_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
 			};
 		};
 
@@ -7655,6 +7676,10 @@
 				map0 {
 					trip = <&cpuss1_alert0>;
 					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpuss1_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
