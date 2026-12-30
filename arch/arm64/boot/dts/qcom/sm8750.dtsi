@@ -7058,6 +7058,12 @@
 
 			trips {
 
+				cpu000_switch_on: cpu-0-0-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu000_alert: cpu-0-0-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7089,6 +7095,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu001_switch_on: cpu-0-0-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu001_alert: cpu-0-0-1-thermal-alert {
 					temperature = <85000>;
@@ -7122,6 +7134,12 @@
 
 			trips {
 
+				cpu010_switch_on: cpu-0-1-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu010_alert: cpu-0-1-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7153,6 +7171,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu011_switch_on: cpu-0-1-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu011_alert: cpu-0-1-1-thermal-alert {
 					temperature = <85000>;
@@ -7186,6 +7210,12 @@
 
 			trips {
 
+				cpu020_switch_on: cpu-0-2-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu020_alert: cpu-0-2-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7217,6 +7247,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu021_switch_on: cpu-0-2-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu021_alert: cpu-0-2-1-thermal-alert {
 					temperature = <85000>;
@@ -7250,6 +7286,12 @@
 
 			trips {
 
+				cpu030_switch_on: cpu-0-3-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu030_alert: cpu-0-3-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7281,6 +7323,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu031_switch_on: cpu-0-3-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu031_alert: cpu-0-3-1-thermal-alert {
 					temperature = <85000>;
@@ -7314,6 +7362,12 @@
 
 			trips {
 
+				cpu040_switch_on: cpu-0-4-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu040_alert: cpu-0-4-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7345,6 +7399,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu041_switch_on: cpu-0-4-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu041_alert: cpu-0-4-1-thermal-alert {
 					temperature = <85000>;
@@ -7378,6 +7438,12 @@
 
 			trips {
 
+				cpu050_switch_on: cpu-0-5-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu050_alert: cpu-0-5-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7409,6 +7475,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu051_switch_on: cpu-0-5-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu051_alert: cpu-0-5-1-thermal-alert {
 					temperature = <85000>;
@@ -7520,6 +7592,12 @@
 
 			trips {
 
+				cpu100_switch_on: cpu-1-0-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu100_alert: cpu-1-0-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7551,6 +7629,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu101_switch_on: cpu-1-0-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu101_alert: cpu-1-0-1-thermal-alert {
 					temperature = <85000>;
@@ -7584,6 +7668,12 @@
 
 			trips {
 
+				cpu110_switch_on: cpu-1-1-0-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
 				cpu110_alert: cpu-1-1-0-thermal-alert {
 					temperature = <85000>;
 					hysteresis = <2000>;
@@ -7615,6 +7705,12 @@
 			polling-delay-passive = <100>;
 
 			trips {
+
+				cpu111_switch_on: cpu-1-1-1-thermal-switch-on {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
 
 				cpu111_alert: cpu-1-1-1-thermal-alert {
 					temperature = <85000>;
