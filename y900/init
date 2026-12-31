@@ -32,13 +32,8 @@ mount -t configfs configfs /sys/kernel/config 2>/dev/null
 
 echo "Y900 Arch bring-up initramfs (identity checked)"
 
-# Start Plymouth before mounting root so the graphical splash covers userspace
-# boot. The daemon stays alive across switch_root via /run/plymouth/pid.
+# Keep the Plymouth runtime directory across the switch_root move.
 mkdir -p /run/plymouth
-if [ -x /usr/bin/plymouthd ] && [ -x /usr/bin/plymouth ] && [ -f /etc/plymouth/plymouthd.conf ]; then
-    /usr/bin/plymouthd --mode=boot --pid-file=/run/plymouth/pid --attach-to-session --graphical-boot || true
-    /usr/bin/plymouth show-splash || true
-fi
 
 # Bring up the local USB ACM serial before waiting for UFS. If UFS/root
 # verification fails later, the serial maintenance shell is still reachable.
@@ -134,4 +129,23 @@ mount --move /dev /newroot/dev
 mount --move /proc /newroot/proc
 mount --move /sys /newroot/sys
 mount --move /run /newroot/run
+
+# Start Plymouth from the real rootfs (not from the initramfs root, which
+# switch_root deletes). Its root stays valid after switch_root, /run/plymouth/pid
+# survives on the moved /run tmpfs, and systemd's plymouth-start is skipped.
+if [ -x /newroot/usr/bin/plymouthd ] && [ -x /newroot/usr/bin/plymouth ] && [ -f /newroot/etc/plymouth/plymouthd.conf ]; then
+    # Mark already-present DRM cards as udev-initialized so Plymouth opens the
+    # early simpledrm card before systemd-udevd has populated /run/udev/data.
+    mkdir -p /newroot/run/udev/data
+    for devnode in /newroot/sys/class/drm/card[0-9]*/dev; do
+        [ -r "$devnode" ] || continue
+        drmdev=$(cat "$devnode" 2>/dev/null) || continue
+        : > "/newroot/run/udev/data/c${drmdev}"
+    done
+    chroot /newroot /usr/bin/plymouthd --mode=boot --pid-file=/run/plymouth/pid --attach-to-session --graphical-boot || \
+        echo 'Y900: rootfs plymouthd start failed' >/dev/kmsg
+    timeout 8 chroot /newroot /usr/bin/plymouth show-splash || \
+        echo 'Y900: rootfs plymouth show-splash failed' >/dev/kmsg
+fi
+
 exec switch_root -c /dev/console /newroot /sbin/init
