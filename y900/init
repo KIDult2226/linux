@@ -25,6 +25,8 @@ fail() {
 mount -t proc proc /proc || fail proc
 mount -t sysfs sysfs /sys || fail sysfs
 mount -t devtmpfs devtmpfs /dev || fail devtmpfs
+# Keep all initramfs userspace output off the console; journal still gets it.
+exec >/dev/kmsg 2>&1
 mkdir -p /dev/pts /run /newroot /sys/kernel/config
 mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /run
