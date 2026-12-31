@@ -32,6 +32,14 @@ mount -t configfs configfs /sys/kernel/config 2>/dev/null
 
 echo "Y900 Arch bring-up initramfs (identity checked)"
 
+# Start Plymouth before mounting root so the graphical splash covers userspace
+# boot. The daemon stays alive across switch_root via /run/plymouth/pid.
+mkdir -p /run/plymouth
+if [ -x /usr/bin/plymouthd ] && [ -x /usr/bin/plymouth ] && [ -f /etc/plymouth/plymouthd.conf ]; then
+    /usr/bin/plymouthd --mode=boot --pid-file=/run/plymouth/pid --attach-to-session --graphical-boot || true
+    /usr/bin/plymouth show-splash || true
+fi
+
 # Bring up the local USB ACM serial before waiting for UFS. If UFS/root
 # verification fails later, the serial maintenance shell is still reachable.
 g=/sys/kernel/config/usb_gadget/y900
