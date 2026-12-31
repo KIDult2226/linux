@@ -144,8 +144,8 @@
 			compatible = "qcom,oryon";
 			reg = <0x0 0x10000>;
 			enable-method = "psci";
-			/* Stock SM8750 vendor DT value (0x766). */
-			capacity-dmips-mhz = <1894>;
+			/* Calibrated from measured prime/perf throughput (1.421x). */
+			capacity-dmips-mhz = <2549>;
 			next-level-cache = <&l2_1>;
 			power-domains = <&cpu_pd6>, <&scmi_dvfs 1>;
 			power-domain-names = "psci", "perf";
@@ -165,7 +165,7 @@
 			compatible = "qcom,oryon";
 			reg = <0x0 0x10100>;
 			enable-method = "psci";
-			capacity-dmips-mhz = <1894>;
+			capacity-dmips-mhz = <2549>;
 			next-level-cache = <&l2_1>;
 			power-domains = <&cpu_pd7>, <&scmi_dvfs 1>;
 			power-domain-names = "psci", "perf";
