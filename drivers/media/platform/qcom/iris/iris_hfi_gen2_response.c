@@ -418,6 +418,11 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 
 	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_buffer->flags);
 
+	if (!(buf->flags & V4L2_BUF_FLAG_ERROR) &&
+	    inst_hfi_gen2->hfi_frame_info.picture_type &
+	    (HFI_GEN2_PICTURE_IDR | HFI_GEN2_PICTURE_CRA | HFI_GEN2_PICTURE_BLA))
+		iris_free_retired_dpbs(inst);
+
 	if (inst->domain == DECODER &&
 	    inst_hfi_gen2->hfi_frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW) {
 		/* A hidden reference picture is neither a display frame nor an error. */
@@ -484,6 +489,11 @@ static int iris_hfi_gen2_handle_release_internal_buffer(struct iris_inst *inst,
 		return -EINVAL;
 
 	buf->attr &= ~BUF_ATTR_QUEUED;
+
+	if (buf_type == BUF_DPB && !(buffer->flags & HFI_BUF_FW_FLAG_RELEASE_DONE)) {
+		iris_retire_dpb(inst, buf);
+		return 0;
+	}
 
 	iris_destroy_internal_buffer(inst, buf);
 

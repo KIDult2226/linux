@@ -1182,6 +1182,10 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
 	if (plane == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		inst_hfi_gen2->output_stopping = false;
 
+	if (!ret && inst->state != IRIS_INST_ERROR &&
+	    (V4L2_TYPE_IS_OUTPUT(plane) || inst->state == IRIS_INST_OUTPUT_STREAMING))
+		iris_free_retired_dpbs(inst);
+
 	return ret;
 }
 
