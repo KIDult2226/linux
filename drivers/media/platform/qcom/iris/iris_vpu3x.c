@@ -246,12 +246,77 @@ err_disable_power:
 	return ret;
 }
 
+static void iris_vpu35_prepare_power_off(struct iris_core *core)
+{
+	bool handshake_done = false, handshake_busy = false;
+	u32 reg_val = 0, value, i;
+	u32 count = 0;
+	int ret;
+
+	if (iris_vpu3x_hw_power_collapsed(core))
+		return;
+
+	dev_err(core->dev, "video hw is power on\n");
+
+	value = readl(core->reg_base + WRAPPER_CORE_CLOCK_CONFIG);
+	if (value)
+		writel(CORE_CLK_RUN, core->reg_base + WRAPPER_CORE_CLOCK_CONFIG);
+
+	for (i = 0; i < core->iris_platform_data->num_vpp_pipe; i++) {
+		ret = readl_poll_timeout(core->reg_base + VCODEC_SS_IDLE_STATUSN + 4 * i,
+					 reg_val, reg_val & 0x400000, 2000, 20000);
+		if (ret)
+			dev_err(core->dev, "vcodec idle status(%u) timeout: %#x\n",
+				i, reg_val);
+	}
+
+	/* Retry up to 1000 times as recommended by hardware documentation */
+	do {
+		/* set MNoC to low power */
+		writel(REQ_POWER_DOWN_PREP, core->reg_base + AON_WRAPPER_MVP_NOC_LPI_CONTROL);
+
+		usleep_range(10, 20);
+
+		value = readl(core->reg_base + AON_WRAPPER_MVP_NOC_LPI_STATUS);
+
+		handshake_done = value & NOC_LPI_STATUS_DONE;
+		handshake_busy = value & (NOC_LPI_STATUS_DENY | NOC_LPI_STATUS_ACTIVE);
+
+		if (handshake_done || !handshake_busy)
+			break;
+
+		writel(0, core->reg_base + AON_WRAPPER_MVP_NOC_LPI_CONTROL);
+
+		usleep_range(10, 20);
+
+	} while (++count < 1000);
+
+	if (!handshake_done && handshake_busy)
+		dev_err(core->dev, "LPI handshake timeout\n");
+
+	ret = readl_poll_timeout(core->reg_base + AON_WRAPPER_MVP_NOC_LPI_STATUS,
+				 reg_val, reg_val & BIT(0), 200, 2000);
+	if (ret)
+		dev_err(core->dev, "MVP NoC LPI status timeout: %#x\n", reg_val);
+
+	writel(0, core->reg_base + AON_WRAPPER_MVP_NOC_LPI_CONTROL);
+
+	writel(CORE_BRIDGE_SW_RESET | CORE_BRIDGE_HW_RESET_DISABLE,
+	       core->reg_base + CPU_CS_AHB_BRIDGE_SYNC_RESET);
+	writel(CORE_BRIDGE_HW_RESET_DISABLE, core->reg_base + CPU_CS_AHB_BRIDGE_SYNC_RESET);
+	writel(0x0, core->reg_base + CPU_CS_AHB_BRIDGE_SYNC_RESET);
+}
+
 static void iris_vpu35_power_off_hw(struct iris_core *core)
 {
-	iris_vpu33_power_off_hardware(core);
+	struct device *pd = core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN];
 
+	iris_vpu35_prepare_power_off(core);
+	dev_pm_genpd_set_hwmode(pd, false);
+	iris_disable_unprepare_clock(core, IRIS_HW_CLK);
 	iris_disable_unprepare_clock(core, IRIS_HW_FREERUN_CLK);
 	iris_disable_unprepare_clock(core, IRIS_AXI_CLK);
+	iris_disable_power_domains(core, pd);
 }
 
 const struct vpu_ops iris_vpu3_ops = {

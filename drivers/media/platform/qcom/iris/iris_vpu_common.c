@@ -341,7 +341,7 @@ int iris_vpu35_vpu4x_power_off_controller(struct iris_core *core)
 	ret = readl_poll_timeout(core->reg_base + WRAPPER_IRIS_CPU_NOC_LPI_STATUS,
 				 val, val & BIT(0), 200, 2000);
 	if (ret)
-		goto disable_power;
+		dev_err(core->dev, "CPU NoC LPI handshake timeout: %#x\n", val);
 
 	writel(0, core->reg_base + WRAPPER_IRIS_CPU_NOC_LPI_CONTROL);
 
@@ -370,7 +370,7 @@ int iris_vpu35_vpu4x_power_off_controller(struct iris_core *core)
 	ret = readl_poll_timeout(core->reg_base + AON_WRAPPER_MVP_VIDEO_CTL_NOC_LPI_STATUS,
 				 val, val & BIT(0), 200, 2000);
 	if (ret)
-		goto disable_power;
+		dev_err(core->dev, "CTL NoC LPI status timeout: %#x\n", val);
 
 	writel(0, core->reg_base + AON_WRAPPER_MVP_VIDEO_CTL_NOC_LPI_CONTROL);
 
@@ -379,14 +379,21 @@ int iris_vpu35_vpu4x_power_off_controller(struct iris_core *core)
 	readl_poll_timeout(core->reg_base + WRAPPER_DEBUG_BRIDGE_LPI_STATUS,
 			   val, val == 0, 200, 2000);
 
-disable_power:
 	iris_disable_unprepare_clock(core, IRIS_CTRL_CLK);
 	iris_disable_unprepare_clock(core, IRIS_CTRL_FREERUN_CLK);
 	iris_disable_unprepare_clock(core, IRIS_AXI1_CLK);
 
 	iris_disable_power_domains(core, core->pmdomain_tbl->pd_devs[IRIS_CTRL_POWER_DOMAIN]);
 
-	reset_control_bulk_reset(clk_rst_tbl_size, core->resets);
+	ret = reset_control_bulk_assert(clk_rst_tbl_size, core->resets);
+	if (ret)
+		dev_err(core->dev, "failed to assert resets: %d\n", ret);
+
+	usleep_range(400, 500);
+
+	ret = reset_control_bulk_deassert(clk_rst_tbl_size, core->resets);
+	if (ret)
+		dev_err(core->dev, "failed to deassert resets: %d\n", ret);
 
 	return 0;
 }
