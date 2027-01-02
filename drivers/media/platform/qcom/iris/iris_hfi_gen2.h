@@ -21,6 +21,7 @@ struct iris_core;
  * @ipsc_properties_set: boolean to set ipsc properties to fw
  * @opsc_properties_set: boolean to set opsc properties to fw
  * @output_stopping: capture STOP command is awaiting its response
+ * @src_change_pending: a resolution change waits for the firmware to end the old sequence
  * @hfi_frame_info: structure of frame info
  * @src_subcr_params: subscription params to fw on input port
  * @dst_subcr_params: subscription params to fw on output port
@@ -31,6 +32,7 @@ struct iris_inst_hfi_gen2 {
 	bool				ipsc_properties_set;
 	bool				opsc_properties_set;
 	bool				output_stopping;
+	bool				src_change_pending;
 	struct iris_hfi_frame_info	hfi_frame_info;
 	struct hfi_subscription_params	src_subcr_params;
 	struct hfi_subscription_params	dst_subcr_params;
