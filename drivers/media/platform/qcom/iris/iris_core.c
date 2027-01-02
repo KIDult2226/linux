@@ -108,13 +108,18 @@ int iris_core_init(struct iris_core *core)
 	core->iris_firmware_data->init_hfi_ops(core);
 	iris_session_init_caps(core);
 
+	reinit_completion(&core->core_init_done);
 	ret = iris_hfi_core_init(core);
 	if (ret)
 		goto error_unload_fw;
 
 	mutex_unlock(&core->lock);
 
-	return iris_wait_for_system_response(core);
+	ret = iris_wait_for_system_response(core);
+	if (ret)
+		iris_core_deinit(core);
+
+	return ret;
 
 error_unload_fw:
 	iris_fw_unload(core);
