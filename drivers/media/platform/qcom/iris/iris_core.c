@@ -81,6 +81,7 @@ int iris_core_init(struct iris_core *core)
 	}
 
 	core->state = IRIS_CORE_INIT;
+	core->fw_boot++;
 
 	ret = iris_hfi_queues_init(core);
 	if (ret)
