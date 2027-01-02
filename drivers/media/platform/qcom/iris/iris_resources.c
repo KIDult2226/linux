@@ -21,7 +21,8 @@ int iris_set_icc_bw(struct iris_core *core, unsigned long icc_bw)
 	u32 icc_ib_multiplier = core->iris_platform_data->icc_ib_multiplier;
 	unsigned long bw_kbps = 0, bw_prev = 0;
 	const struct icc_info *icc_tbl;
-	int ret = 0, i;
+	bool changed = false;
+	int i;
 
 	icc_tbl = core->iris_platform_data->icc_tbl;
 
@@ -34,15 +35,22 @@ int iris_set_icc_bw(struct iris_core *core, unsigned long icc_bw)
 					  icc_tbl[i].bw_min_kbps, icc_tbl[i].bw_max_kbps);
 
 			if (abs(bw_kbps - bw_prev) < BW_THRESHOLD && bw_prev)
-				return ret;
+				continue;
 
 			core->icc_tbl[i].avg_bw = bw_kbps;
 			core->icc_tbl[i].peak_bw = bw_kbps * icc_ib_multiplier;
 
 			core->power.icc_bw = bw_kbps;
-			break;
+			changed = true;
+		} else if (core->icc_tbl[i].avg_bw != icc_tbl[i].bw_min_kbps) {
+			core->icc_tbl[i].avg_bw = icc_tbl[i].bw_min_kbps;
+			core->icc_tbl[i].peak_bw = 0;
+			changed = true;
 		}
 	}
+
+	if (!changed)
+		return 0;
 
 	return icc_bulk_set_bw(core->icc_count, core->icc_tbl);
 }
