@@ -133,7 +133,7 @@ int iris_scale_power(struct iris_inst *inst)
 	}
 
 	ret = iris_scale_clocks(inst);
-	if (ret)
+	if (ret || !inst->max_input_data_size)
 		return ret;
 
 	return iris_vote_interconnects(inst);
