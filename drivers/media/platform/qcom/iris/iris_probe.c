@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/interconnect.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
@@ -251,6 +252,7 @@ static void iris_remove(struct platform_device *pdev)
 	if (!core)
 		return;
 
+	disable_irq(core->irq);
 	cancel_delayed_work_sync(&core->sys_error_handler);
 
 	iris_core_deinit(core);
@@ -311,9 +313,10 @@ static int iris_probe(struct platform_device *pdev)
 	if (IS_ERR(core->ubwc_cfg))
 		return PTR_ERR(core->ubwc_cfg);
 
-	ret = devm_request_threaded_irq(core->dev, core->irq, iris_hfi_isr,
+	ret = devm_request_threaded_irq(core->dev, core->irq, NULL,
 					iris_hfi_isr_handler,
-					IRQF_TRIGGER_HIGH | IRQF_NO_AUTOEN,
+					IRQF_TRIGGER_HIGH | IRQF_NO_AUTOEN |
+					IRQF_ONESHOT,
 					"iris", core);
 	if (ret)
 		return ret;
@@ -375,6 +378,7 @@ err_unresv_iova_region:
 static int __maybe_unused iris_pm_suspend(struct device *dev)
 {
 	struct iris_core *core;
+	bool need_sync = false;
 	int ret = 0;
 
 	core = dev_get_drvdata(dev);
@@ -384,9 +388,14 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
 		goto exit;
 
 	ret = iris_hfi_pm_suspend(core);
+	if (!ret)
+		need_sync = true;
 
 exit:
 	mutex_unlock(&core->lock);
+
+	if (need_sync)
+		synchronize_irq(core->irq);
 
 	return ret;
 }
@@ -394,6 +403,7 @@ exit:
 static int __maybe_unused iris_pm_resume(struct device *dev)
 {
 	struct iris_core *core;
+	bool need_sync = false;
 	int ret = 0;
 
 	core = dev_get_drvdata(dev);
@@ -403,10 +413,16 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
 		goto exit;
 
 	ret = iris_hfi_pm_resume(core);
-	pm_runtime_mark_last_busy(core->dev);
+	if (ret)
+		need_sync = true;
+	else
+		pm_runtime_mark_last_busy(core->dev);
 
 exit:
 	mutex_unlock(&core->lock);
+
+	if (need_sync)
+		synchronize_irq(core->irq);
 
 	return ret;
 }

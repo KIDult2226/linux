@@ -225,9 +225,8 @@ iris_hfi_gen1_sys_event_notify(struct iris_core *core, void *packet)
 			pkt->event_id, pkt->shdr.session_id, pkt->event_data1,
 			pkt->event_data2);
 
-	core->state = IRIS_CORE_ERROR;
-
 	mutex_lock(&core->lock);
+	core->state = IRIS_CORE_ERROR;
 	list_for_each_entry(instance, &core->instances, list)
 		iris_inst_change_state(instance, IRIS_INST_ERROR);
 	mutex_unlock(&core->lock);

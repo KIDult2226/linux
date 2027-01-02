@@ -90,13 +90,6 @@ int iris_hfi_core_init(struct iris_core *core)
 	return hfi_ops->sys_interframe_powercollapse(core);
 }
 
-irqreturn_t iris_hfi_isr(int irq, void *data)
-{
-	disable_irq_nosync(irq);
-
-	return IRQ_WAKE_THREAD;
-}
-
 irqreturn_t iris_hfi_isr_handler(int irq, void *data)
 {
 	struct iris_core *core = data;
@@ -105,15 +98,23 @@ irqreturn_t iris_hfi_isr_handler(int irq, void *data)
 		return IRQ_NONE;
 
 	mutex_lock(&core->lock);
+	if (!core->hw_powered) {
+		mutex_unlock(&core->lock);
+		return IRQ_HANDLED;
+	}
+	core->handling_response = true;
 	pm_runtime_mark_last_busy(core->dev);
 	iris_vpu_clear_interrupt(core);
+	if (core->intr_status & core->iris_platform_data->wd_intr_mask)
+		iris_vpu_mask_watchdog_interrupt(core);
 	mutex_unlock(&core->lock);
 
 	if (core->hfi_sys_ops)
 		core->hfi_sys_ops->sys_hfi_response_handler(core);
 
-	if (!iris_vpu_watchdog(core, core->intr_status))
-		enable_irq(irq);
+	mutex_lock(&core->lock);
+	core->handling_response = false;
+	mutex_unlock(&core->lock);
 
 	return IRQ_HANDLED;
 }
@@ -121,6 +122,11 @@ irqreturn_t iris_hfi_isr_handler(int irq, void *data)
 int iris_hfi_pm_suspend(struct iris_core *core)
 {
 	int ret;
+
+	if (core->handling_response) {
+		pm_runtime_mark_last_busy(core->dev);
+		return -EAGAIN;
+	}
 
 	ret = iris_vpu_prepare_pc(core);
 	if (ret) {
